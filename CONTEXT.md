@@ -1,0 +1,100 @@
+# Tensor X-Ray • Engineering context
+
+Started 25 December 2026 | Maintained alongside the source | Read README.md for usage
+
+## Problem
+
+An ML engineer wants to try a LoRA adapter with a large model. A mismatched projection may surface only after gigabytes have been transferred. Even matching names can hide a second problem. Two entries can refer to one live weight, and loading one can overwrite the other. After a reload the optimizer can even hold obsolete parameters. A successful load alone gives little evidence about the next training step.
+
+## Solution and goal
+
+Connect two checks through a shared tensor description. Read only the Safetensors header to check structural compatibility before downloading model weights. Then compare expected values with a live PyTorch model and check that optimizer references still belong to it. Keep the library usable on a CPU. Make each failure local to a named tensor and distinguish incomplete evidence from a pass.
+
+## Intended impact and evidence
+
+- Reduce unnecessary transfers. Report bytes read alongside full file size. Measure response bodies separately from network overhead.
+- Catch incorrect loads before training. Pair each failure fixture with a correct control and record false positives.
+- Help contributors reproduce failures. Keep the example offline, the interface scriptable and tests deterministic.
+- Measure adoption only after a release. No user counts, speed or memory targets are results.
+
+## Scope and decisions
+
+1. Start with one Safetensors file per source and standard linear LoRA A/B pairs. A single well-tested path gives clearer evidence than partial support across unrelated formats.
+2. Keep inspection independent of PyTorch. Use an optional local verification layer for numerical claims. A header cannot establish the contents of a weight, prove the base revision or guarantee a successful merge.
+3. Keep CLI output readable in terminals and parseable in CI. No model execution or pickle deserialization during inspection.
+4. Keep the repository local during development. The proposed distribution name is unreserved. Decide ownership and public release with the maintainer.
+5. Comparable tools include sft-cli, lora-preflight and lora-mergecheck. Our focus is following the same tensor from file metadata to in-memory checks. No claim of exclusive functionality.
+
+## Engineering log
+
+### 2026-12-25 • 01 • Intake
+
+- Checked the workspace before writing. Created a new project directory alongside existing work. No parent repository or existing project files were changed.
+- Found Python 3.13.2, setuptools 80.9 and torch 2.8.0. Rich and safetensors were absent from the default environment.
+- Wrote this document first. Keep the user guide separate and record design changes, test commands, failures, fixes and remaining risks here with each contribution.
+
+### 02 • Isolate the environment and define interfaces
+
+- Initialized a local main branch and used python -m venv --system-site-packages .venv to reuse CPU torch. Installed Rich 15.0.0, safetensors 0.8.0 and Ruff 0.17.8 into the environment only.
+- Added pyproject.toml with an alpha version, a txray entry point and optional cli, verify and dev extras. Ignored model files, environment files and build outputs.
+- Chose Python 3.10+ and dataclasses for Header, Tensor and Finding. A finding stores a code, tensor name and explanation so JSON and terminal output agree.
+
+### 03 • Bound inspection work in tensor_xray/header.py
+
+- Read the 8-byte little-endian length, cap header input at 16 MiB and fetch exactly the declared JSON. Local file size comes from seek. Remote size comes from Content-Range.
+- Require 206, identity encoding, exact ranges, consistent totals and ETags. Use If-Match with strong tags. A URL without an ETag can change undetected at the same size. Prefer immutable URLs.
+- Reject duplicate keys, invalid metadata, ambiguous shapes, unknown dtype widths, inconsistent spans, gaps, overlaps and trailing data. Empty tensors can legitimately occupy zero bytes. The cap bounds input size, not Python process memory.
+- Reference https://huggingface.co/docs/safetensors/main/en/metadata_parsing
+
+### 04 • Build structural and numerical checks
+
+- checks.py compares names, dtypes and shapes. Match each LoRA module exactly or after removing one PEFT base_model.model. prefix. Reject ambiguous targets. Require floating W[out,in], A[r,in], B[out,r] with positive dimensions.
+- runtime.py accepts an independent snapshot. Compare keys, shapes, dtypes, finiteness and values. Optional tied pairs check Parameter identity. Optional optimizer checking uses object identity so frozen and intentionally omitted parameters are allowed.
+- Local merge verification reuses the same target mapping, checks the output layout first, then compares each W + scale * (B @ A). Untouched tensors must remain exactly equal. Default scale is never guessed. One whole layer can still take significant RAM.
+- No trained-state inference from zeros or distributions. A zero tensor can be intentional. No claim to detect reordering of optimizer state on the same live objects.
+
+### 05 • First end-to-end run
+
+- Added inspect, diff, lora and merge subcommands plus JSON and optional Rich rendering. Added examples/demo.py using synthetic 3-by-3 CPU weights in a fresh directory.
+- Ran python -m examples.demo. Compatible shapes and a correct merge returned empty findings. A skipped update produced a values finding for proj.weight.
+- Tied an embedding and output head to one Parameter, then loaded inconsistent values under strict=True. PyTorch reported all keys matched. The verifier identified embed.weight as overwritten.
+- Ran python -m tensor_xray inspect demo-files/base.safetensors. The table printed one F32 tensor and 80 of 116 file bytes read. This tiny fixture is a functional test only.
+
+### 06 • Regression suite and fixes
+
+- tests/test_header.py covers scalar and empty tensors, bad lengths and spans, duplicate keys, structural changes, PEFT prefixes, incomplete and ambiguous targets and CLI JSON exit codes. The local HTTP server asserts both requested ranges against a 4 MiB payload and simulates ignored requests and changed ETags.
+- tests/test_runtime.py exercises a tied-value conflict, broken identity, stale SGD objects after assign=True, valid zero values, infinities, NaN, correct and skipped merges and changes to an untouched bias.
+- Ran python -m unittest discover -s tests -v. All ten test methods passed. Initial Ruff run flagged nine issues. Applied eight import and style corrections and retained ValueError for invalid file contents with a documented local exception to TRY004.
+- Hardened integer and exact comparisons with torch.equal, explicitly refused remote merge paths and translated safetensors parser exceptions into file errors. Reran the ten tests successfully on Python 3.13.2 with PyTorch 2.8.0+cpu on Windows. Ruff check and format checks passed.
+
+### 07 • Live HTTP smoke test
+
+- First tried hf-internal-testing/tiny-random-BertModel/resolve/main/model.safetensors. Received HTTP 404. Switched to repos exposing the requested file. There was no fallback to a full download.
+- Reproduce with python -m tensor_xray inspect https://huggingface.co/REPO/resolve/main/model.safetensors --json and replace REPO with each entry below. The original run used inspect(url) and printed file_bytes, bytes_read and len(tensors).
+
+| Public repo | File bytes | Header plus prefix | Tensors |
+| --- | ---: | ---: | ---: |
+| hf-internal-testing/tiny-random-bert | 520212 | 10760 | 100 |
+| google-bert/bert-base-uncased | 440449768 | 24056 | 206 |
+
+These are snapshots on mutable branches. Measurements cover successful response bodies only. Repeat on pinned revisions before making performance claims.
+
+### 08 • Package and collaboration
+
+- Added a separate README, a contributor workflow and a draft MIT license for maintainer review. Added planned Ubuntu CPU CI for Python 3.10 and 3.13. Hosted jobs have not run.
+- Built with python -m pip wheel --no-deps --no-build-isolation . -w dist and installed the resulting 0.1.0a1 wheel into the project virtual environment. Confirmed the import resolved to site-packages from the parent folder and the installed txray inspect and txray merge returned JSON status ok. Verified python -S -m tensor_xray inspect demo-files/base.safetensors --json from source without installed dependencies.
+- Release state is local only. The source archive uses tracked files. Exclude the virtual environment, downloaded assets, demo outputs, local Git identity and secrets. This is an AI-assisted initial implementation awaiting independent contributor review. No GitHub push, PyPI upload or name reservation.
+
+## Handoff • suggested independent tasks
+
+| Work area | Starting point | Acceptance test |
+| --- | --- | --- |
+| Shard support | Add a new index reader around header.inspect | Two local shards match a single-file reference. Missing and duplicate names fail. Reject unsafe shard paths. |
+| Adapter coverage | Extend checks._plan using explicit config | Real small PEFT export and negative control. Preserve rejection of unsupported formats. |
+| Training correctness | Extend runtime verification with a saved name manifest | Swap two equal-shaped parameters, detect momentum reassignment, and pass unchanged order. |
+| Benchmarks | Add a reproducible benchmark script | Pin revisions. Report bytes, requests, median elapsed time and peak process memory separately. |
+| Release | Review packaging, license and docs | Run clean Linux and Windows installs, confirm project name and choose public repo before publication. |
+
+## Maintenance rule
+
+Append the dated record before each handoff. Include failed experiments and corrections. Update current scope when it changes. Keep credentials, private paths, real user data and model files out of examples.
