@@ -1,16 +1,41 @@
-"""Read one bounded Safetensors header without consuming the weight payload."""
+"""Read bounded Safetensors headers from local files, URLs, or Hugging Face repos."""
 
+from __future__ import annotations
+
+import http.client
 import json
 import math
+import os
 import re
+import ssl
 import struct
+import threading
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlsplit
+from typing import Any
+from urllib.error import HTTPError, URLError
+from urllib.parse import quote, urljoin, urlsplit
 from urllib.request import Request, urlopen
 
+VERSION = "0.1.0a4"
+USER_AGENT = f"tensor-xray/{VERSION}"
 LIMIT = 16 * 1024 * 1024
-WIDTH = {
+RETRY_STATUSES = {429, 502, 503, 504}
+MAX_RETRIES = 2
+MAX_REDIRECTS = 5
+HF_HOSTS = {"huggingface.co", "hf.co"}
+CANDIDATE_FILENAMES = (
+    "model.safetensors.index.json",
+    "model.safetensors",
+    "adapter_model.safetensors.index.json",
+    "adapter_model.safetensors",
+    "diffusion_pytorch_model.safetensors.index.json",
+    "diffusion_pytorch_model.safetensors",
+)
+WIDTH: dict[str, int] = {
     t: n
     for n, types in [
         (1, "BOOL U8 I8 F8_E4M3 F8_E5M2 F8_E8M0"),
@@ -20,6 +45,11 @@ WIDTH = {
     ]
     for t in types.split()
 }
+_HF_REF_RE = re.compile(r"^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?:@([A-Za-z0-9_./-]+))?$")
+_thread_local = threading.local()
+_pool_lock = threading.Lock()
+_tracked_conns: set[http.client.HTTPConnection] = set()
+_tracked_pools: list[dict[tuple[str, str, int], http.client.HTTPConnection]] = []
 
 
 @dataclass(frozen=True)
@@ -28,19 +58,88 @@ class Tensor:
     dtype: str
 
     @property
-    def size(self):
-        return math.prod(self.shape) * WIDTH[self.dtype]
+    def numel(self) -> int:
+        return math.prod(self.shape)
+
+    @property
+    def size(self) -> int:
+        return self.numel * WIDTH[self.dtype]
 
 
-@dataclass
+@dataclass(frozen=True)
 class Header:
     tensors: dict[str, Tensor]
     file_bytes: int
     bytes_read: int
+    shard_count: int = 1
+
+    @property
+    def total_params(self) -> int:
+        return sum(t.numel for t in self.tensors.values())
+
+    @property
+    def payload_bytes(self) -> int:
+        return sum(t.size for t in self.tensors.values())
+
+    @property
+    def savings_pct(self) -> float:
+        if self.file_bytes <= 0:
+            return 0.0
+        saved = max(0, self.file_bytes - self.bytes_read)
+        pct = 100.0 * saved / self.file_bytes
+        if self.bytes_read > 0 and pct > 99.99:
+            return 99.99
+        return round(pct, 2)
+
+    def dtype_breakdown(self) -> dict[str, dict[str, int]]:
+        summary: dict[str, dict[str, int]] = {}
+        for tensor in self.tensors.values():
+            bucket = summary.setdefault(
+                tensor.dtype, {"count": 0, "params": 0, "bytes": 0}
+            )
+            bucket["count"] += 1
+            bucket["params"] += tensor.numel
+            bucket["bytes"] += tensor.size
+        return dict(sorted(summary.items()))
+
+    def estimate_memory_gb(self) -> dict[str, float]:
+        """Rough lower-bound memory estimates (GiB) from tensor parameter count."""
+        params = self.total_params
+        gib = 1024**3
+        return {
+            "weights_on_disk_gib": round(self.payload_bytes / gib, 2),
+            "bf16_fp16_gib": round(params * 2 / gib, 2),
+            "int8_approx_gib": round(params * 1.1 / gib, 2),
+            "int4_approx_gib": round(params * 0.6 / gib, 2),
+            "fp32_adamw_train_gib": round(params * 16 / gib, 2),
+        }
 
 
-def _unique(pairs):
-    result = {}
+def is_url(path: str | Path) -> bool:
+    """Return True if path uses an HTTP or HTTPS URL scheme (case-insensitive)."""
+    scheme = urlsplit(str(path)).scheme.lower()
+    return scheme in {"http", "https"}
+
+
+def is_index(path: str | Path) -> bool:
+    """Return True if path targets a Safetensors index JSON file."""
+    text = str(path)
+    if is_url(text):
+        text = urlsplit(text).path
+    return text.endswith(".safetensors.index.json")
+
+
+def is_hf_spec(source: str | Path) -> bool:
+    """Return True for explicit hf:org/repo[@rev] shorthand."""
+    return str(source).startswith("hf:")
+
+
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"Non-standard JSON constant {token!r}")
+
+
+def _unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
     for key, value in pairs:
         if key in result:
             raise ValueError(f"Duplicate JSON key {key!r}")
@@ -48,59 +147,308 @@ def _unique(pairs):
     return result
 
 
-def _length(raw):
+def _length(raw: bytes) -> int:
     if len(raw) != 8:
         raise ValueError("Truncated length prefix")
-    length = struct.unpack("<Q", raw)[0]
+    length: int = struct.unpack("<Q", raw)[0]
     if not 2 <= length <= LIMIT:
         raise ValueError("Header outside 2-byte to 16-MiB limit")
     return length
 
 
-def _range(url, start, end, tag=None):
-    headers = {"Range": f"bytes={start}-{end}", "Accept-Encoding": "identity"}
-    if tag and not tag.startswith("W/"):
-        headers["If-Match"] = tag
-    with urlopen(Request(url, headers=headers), timeout=15) as response:
-        match = re.fullmatch(
-            r"bytes (\d+)-(\d+)/(\d+)", response.headers.get("Content-Range", "")
-        )
-        if (
-            response.status != 206
-            or not match
-            or tuple(map(int, match.groups()[:2])) != (start, end)
-            or int(match[3]) <= end
-            or response.headers.get("Content-Encoding", "identity") != "identity"
-        ):
-            raise ValueError("Server did not return the requested byte range")
-        body = response.read(end - start + 2)
-        if len(body) != end - start + 1:
-            raise ValueError("Range length mismatch")
-        return body, int(match[3]), response.headers.get("ETag")
-
-
-def _natural(x):
+def _natural(x: Any) -> bool:
     return type(x) is int and 0 <= x < 2**64
 
 
-def is_index(path):
-    if path.startswith(("https://", "http://")):
-        path = urlsplit(path).path
-    return path.endswith(".safetensors.index.json")
+def _auth_headers(url: str) -> dict[str, str]:
+    headers = {"User-Agent": USER_AGENT}
+    host = (urlsplit(url).hostname or "").lower()
+    token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
+    if token and host in HF_HOSTS:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
 
 
-def inspect(source):
-    """Inspect one file or an index. Index byte totals include the manifest."""
-    path = str(source)
-    if is_index(path):
-        from .index import inspect_index
+def _get_pool() -> dict[tuple[str, str, int], http.client.HTTPConnection]:
+    pool = getattr(_thread_local, "http_pool", None)
+    if pool is None:
+        pool = {}
+        _thread_local.http_pool = pool
+        with _pool_lock:
+            _tracked_pools.append(pool)
+    return pool
 
-        return inspect_index(path, path.startswith(("https://", "http://")))
-    return _inspect_file(path)
+
+def _close_conn(conn: http.client.HTTPConnection) -> None:
+    try:
+        conn.close()
+    except OSError:
+        pass
+    with _pool_lock:
+        _tracked_conns.discard(conn)
 
 
-def _inspect_file(path):
-    if path.startswith(("https://", "http://")):
+def _close_pooled(key: tuple[str, str, int]) -> None:
+    pool = _get_pool()
+    conn = pool.pop(key, None)
+    if conn is not None:
+        _close_conn(conn)
+
+
+def _close_all_pooled() -> None:
+    """Close all tracked keep-alive HTTP connections cleanly."""
+    with _pool_lock:
+        conns = list(_tracked_conns)
+        _tracked_conns.clear()
+        for pool in _tracked_pools:
+            pool.clear()
+        _tracked_pools.clear()
+    for conn in conns:
+        try:
+            conn.close()
+        except OSError:
+            pass
+
+
+@contextmanager
+def _connection_scope() -> Iterator[None]:
+    """Reuse keep-alive connections within a single top-level inspect call, then close."""
+    depth = getattr(_thread_local, "scope_depth", 0)
+    _thread_local.scope_depth = depth + 1
+    try:
+        yield
+    finally:
+        _thread_local.scope_depth = depth
+        if depth == 0:
+            _close_all_pooled()
+
+
+def _pooled_request(
+    url: str,
+    headers: dict[str, str],
+    *,
+    method: str = "GET",
+    timeout: float = 15.0,
+) -> http.client.HTTPResponse:
+    """Issue an HTTP(S) request reusing thread-local keep-alive connections."""
+    current = url
+    for _ in range(MAX_REDIRECTS + 1):
+        parts = urlsplit(current)
+        scheme = parts.scheme.lower()
+        if scheme not in {"http", "https"} or not parts.hostname:
+            raise ValueError(f"Unsupported URL {current!r}")
+        port = parts.port or (443 if scheme == "https" else 80)
+        key = (scheme, parts.hostname.lower(), port)
+        target = parts.path or "/"
+        if parts.query:
+            target = f"{target}?{parts.query}"
+        req_headers = dict(headers)
+        if key[1] not in HF_HOSTS:
+            req_headers.pop("Authorization", None)
+        pool = _get_pool()
+        conn = pool.get(key)
+        for attempt in range(2):
+            try:
+                if conn is None:
+                    if scheme == "https":
+                        conn = http.client.HTTPSConnection(
+                            parts.hostname,
+                            port,
+                            timeout=timeout,
+                            context=ssl.create_default_context(),
+                        )
+                    else:
+                        conn = http.client.HTTPConnection(
+                            parts.hostname, port, timeout=timeout
+                        )
+                    pool[key] = conn
+                    with _pool_lock:
+                        _tracked_conns.add(conn)
+                conn.request(method, target, headers=req_headers)
+                resp = conn.getresponse()
+                break
+            except (OSError, http.client.HTTPException):
+                _close_pooled(key)
+                conn = None
+                if attempt == 1:
+                    raise
+        if resp.status in {301, 302, 303, 307, 308}:
+            location = resp.getheader("Location")
+            resp.read()
+            if not location:
+                return resp
+            next_url = urljoin(current, location)
+            if urlsplit(next_url).scheme.lower() not in {"http", "https"}:
+                raise ValueError(f"Refusing redirect to {next_url!r}")
+            current = next_url
+            continue
+        return resp
+    raise ValueError("Too many HTTP redirects")
+
+
+def _urlopen_is_patched() -> bool:
+    """Respect unittest.mock.patch('tensor_xray.header.urlopen', ...)."""
+    return urlopen is not _ORIG_URLOPEN
+
+
+_ORIG_URLOPEN = urlopen
+
+
+def _fetch_with_retry(
+    url: str, headers: dict[str, str], *, method: str = "GET", timeout: float = 15.0
+) -> tuple[int, Any, Any]:
+    """Return (status, headers, response_context) with bounded transient retries."""
+    full_headers = {**_auth_headers(url), **headers}
+    use_urllib = _urlopen_is_patched()
+    for attempt in range(MAX_RETRIES + 1):
+        try:
+            if use_urllib:
+                req = Request(url, headers=full_headers, method=method)
+                resp = urlopen(req, timeout=timeout)
+                status = resp.status
+                resp_headers = resp.headers
+            else:
+                resp = _pooled_request(
+                    url, full_headers, method=method, timeout=timeout
+                )
+                status = resp.status
+                resp_headers = resp.headers
+        except HTTPError as exc:
+            if exc.code in RETRY_STATUSES and attempt < MAX_RETRIES:
+                exc.close()
+                time.sleep(0.25 * (2**attempt))
+                continue
+            raise
+        except URLError:
+            if attempt < MAX_RETRIES and not use_urllib:
+                time.sleep(0.25 * (2**attempt))
+                continue
+            raise
+        if status in RETRY_STATUSES and attempt < MAX_RETRIES:
+            resp.read()
+            resp.close()
+            time.sleep(0.25 * (2**attempt))
+            continue
+        return status, resp_headers, resp
+    raise RuntimeError("Unreachable retry loop exit")
+
+
+def _content_encoding(headers: Any) -> str:
+    return str(headers.get("Content-Encoding", "identity")).strip().lower()
+
+
+def _range(
+    url: str, start: int, end: int, tag: str | None = None
+) -> tuple[bytes, int, str | None]:
+    headers = {"Range": f"bytes={start}-{end}", "Accept-Encoding": "identity"}
+    if tag and not tag.startswith("W/"):
+        headers["If-Match"] = tag
+    status, resp_headers, response = _fetch_with_retry(url, headers)
+    try:
+        content_range = str(resp_headers.get("Content-Range", "")).strip()
+        match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", content_range)
+        if (
+            status != 206
+            or not match
+            or tuple(map(int, match.groups()[:2])) != (start, end)
+            or int(match[3]) <= end
+            or _content_encoding(resp_headers) != "identity"
+        ):
+            raise ValueError("Server did not return the requested byte range")
+        length = resp_headers.get("Content-Length")
+        if length is not None and str(length).strip() != str(end - start + 1):
+            raise ValueError("Range length mismatch")
+        body = response.read(end - start + 2)
+        if len(body) != end - start + 1:
+            raise ValueError("Range length mismatch")
+        return body, int(match[3]), resp_headers.get("ETag")
+    finally:
+        response.close()
+
+
+def _url_exists(url: str) -> bool:
+    try:
+        status, _, resp = _fetch_with_retry(url, {}, method="HEAD")
+        resp.read()
+        resp.close()
+        return status == 200
+    except HTTPError as exc:
+        status = exc.code
+        exc.close()
+        if status == 405:
+            status2, _, resp2 = _fetch_with_retry(
+                url, {"Range": "bytes=0-0", "Accept-Encoding": "identity"}
+            )
+            resp2.close()
+            return status2 in {200, 206}
+        return False
+
+
+def _resolve_hf_url(spec: str) -> str:
+    raw = spec.removeprefix("hf:").strip()
+    match = _HF_REF_RE.fullmatch(raw)
+    if not match:
+        raise ValueError(
+            f"Invalid Hugging Face shorthand {spec!r}; expected hf:org/repo or hf:org/repo@revision"
+        )
+    repo, revision = match[1], match[2] or "main"
+    encoded_rev = quote(revision, safe="")
+    base = f"https://huggingface.co/{repo}/resolve/{encoded_rev}/"
+    for filename in CANDIDATE_FILENAMES:
+        candidate = urljoin(base, filename)
+        if _url_exists(candidate):
+            return candidate
+    raise ValueError(
+        f"No Safetensors file or index found in {repo!r} at revision {revision!r}"
+    )
+
+
+def resolve_source(source: str | Path) -> str:
+    """Resolve local directories or hf:org/repo[@rev] shorthand to a file or index."""
+    text = str(source)
+    if is_hf_spec(text):
+        return _resolve_hf_url(text)
+    if is_url(text):
+        return text
+    path = Path(text)
+    if path.is_dir():
+        for filename in CANDIDATE_FILENAMES:
+            candidate = path / filename
+            if candidate.is_file():
+                return str(candidate)
+        found = sorted(
+            p.name
+            for p in path.iterdir()
+            if p.is_file()
+            and (
+                p.name.endswith(".safetensors.index.json")
+                or p.name.endswith(".safetensors")
+            )
+        )
+        if len(found) == 1:
+            return str(path / found[0])
+        if found:
+            raise ValueError(
+                f"Multiple Safetensors files in {path}: {', '.join(found[:5])}; pass one explicitly"
+            )
+        raise ValueError(f"No Safetensors file or index found in directory {path}")
+    return text
+
+
+def inspect(source: str | Path, *, max_workers: int = 4) -> Header:
+    """Inspect a file, directory, URL, index, or hf:org/repo[@rev] shorthand."""
+    with _connection_scope():
+        path = resolve_source(source)
+        remote = is_url(path)
+        if is_index(path):
+            from .index import inspect_index
+
+            return inspect_index(path, remote, max_workers=max_workers)
+        return _inspect_file(path)
+
+
+def _inspect_file(path: str) -> Header:
+    if is_url(path):
         prefix, total, tag = _range(path, 0, 7)
         n = _length(prefix)
         if n + 8 > total:
@@ -117,16 +465,21 @@ def _inspect_file(path):
     if len(raw) != n or not raw.startswith(b"{"):
         raise ValueError("Invalid or truncated header")
     try:
-        data = json.loads(raw.decode("utf8"), object_pairs_hook=_unique)
+        data = json.loads(
+            raw.decode("utf8"),
+            object_pairs_hook=_unique,
+            parse_constant=_reject_json_constant,
+        )
     except RecursionError as exc:
         raise ValueError("Excessive header nesting") from exc
     meta = data.pop("__metadata__", {})
     if not isinstance(meta, dict) or not all(isinstance(v, str) for v in meta.values()):
         raise ValueError("Invalid metadata")
-    tensors, spans = {}, []
+    tensors: dict[str, Tensor] = {}
+    spans: list[tuple[int, int]] = []
     for name, item in data.items():
         if not isinstance(item, dict):
-            raise ValueError(f"Invalid entry {name!r}")  # noqa: TRY004 - malformed file data
+            raise ValueError(f"Invalid entry {name!r}")  # noqa: TRY004
         shape, dtype, offsets = (
             item.get(k) for k in ("shape", "dtype", "data_offsets")
         )
@@ -141,12 +494,12 @@ def _inspect_file(path):
             or not all(map(_natural, offsets))
         ):
             raise ValueError(f"Unsupported or malformed tensor {name!r}")
-        t = Tensor(tuple(shape), dtype)
+        tensor = Tensor(tuple(shape), dtype)
         start, end = offsets
-        if end - start != t.size:
+        if end - start != tensor.size:
             raise ValueError(f"Byte count disagrees with shape for {name!r}")
         spans.append((start, end))
-        tensors[name] = t
+        tensors[name] = tensor
     cursor = 0
     for start, end in sorted(spans):
         if start != cursor:
@@ -154,4 +507,4 @@ def _inspect_file(path):
         cursor = end
     if cursor + n + 8 != total:
         raise ValueError("Declared tensor sizes disagree with file length")
-    return Header(tensors, total, n + 8)
+    return Header(tensors, total, n + 8, shard_count=1)

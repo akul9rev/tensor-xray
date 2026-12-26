@@ -1,106 +1,209 @@
 # Tensor X-Ray
 
-**Will the adapter fit? Did the update reach the model?**
+**Catch incompatible LoRA adapters, silent merge bugs, and broken PyTorch reloads — before you download gigabytes or waste a training run.**
 
-Inspect local or remote Safetensors files, check linear LoRA dimensions and verify the values loaded into a PyTorch model. The metadata commands use the Python standard library. Numerical checks run locally and need PyTorch.
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![Status: Alpha](https://img.shields.io/badge/status-0.1.0a4-orange.svg)](CHANGELOG.md)
 
-**Local alpha 0.1.0a2 · Python 3.10+ · MIT** | [Engineering log](CONTEXT.md) | [Contributing](CONTRIBUTING.md)
+Tensor X-Ray connects **zero-dependency Safetensors header inspection** with **config-aware LoRA preflight**, **dtype-aware sharded merge verification**, and **live PyTorch reload/optimizer auditing** — all behind one scriptable CLI (`txray`) and typed Python API.
 
-## Try it offline
+```mermaid
+flowchart LR
+    A["Local file, directory, URL,\nor hf:org/repo@rev"] --> B["txray inspect\n(stdlib HTTP ranges + keep-alive)"]
+    B --> C["txray lora\n(+ adapter_config.json checks)"]
+    C --> D["txray merge\n(sharded, ULP/rounding-aware)"]
+    D --> E["verify_load()\n(tied weights + optimizer refs)"]
+```
 
-From the unpacked source directory, use an active virtual environment. The demo creates a fresh folder and refuses to overwrite one. Supply another folder name to rerun it.
+---
+
+## Why Tensor X-Ray?
+
+| Failure Mode | What PyTorch / PEFT Normally Does | What Tensor X-Ray Catches |
+| --- | --- | --- |
+| **Wrong adapter / shape mismatch** | Discovered after downloading multi-GB weights | Bounded HTTP range check reads headers only (`<1 MiB` vs `15+ GB`) |
+| **Silent `target_modules` skip** | PEFT skips unmatched names without raising | `missing_target_module` warning from `adapter_config.json` |
+| **Wrong rsLoRA / pattern scaling** | User passes `alpha / r` instead of `alpha / √r` | Auto-reads `use_rslora`, `rank_pattern`, `alpha_pattern` and flags mismatches |
+| **Silently skipped / broken merge** | `merge_and_unload()` can drop updates (e.g., `weight_norm`) | Reports `max_abs_diff`, `max_rel_diff`, `max_ulp`, `mismatched_pct`, and `update_ratio` |
+| **BF16 / FP16 merge false positives** | Naive `allclose(rtol=1e-5)` fails on valid low-precision merges | Higham summand rounding bound separates real rounding (`warning`) from real bugs (`error`) |
+| **Leftover unmerged LoRA tensors** | Extra `lora_A`/`lora_B` keys pollute merged output | Explicitly flags leftover unmerged adapter keys |
+| **Conflicting tied weights** | `load_state_dict(..., strict=True)` reports zero missing keys | Detects overwritten values, untied `Parameter` objects, and storage aliasing |
+| **Stale optimizer references** | `load_state_dict(..., assign=True)` disconnects optimizer silently | Detects `stale_optimizer`, `orphaned_optimizer_state`, and `duplicate_optimizer_param` |
+
+---
+
+## Install
 
 ```sh
-python -m pip install -e ".[cli,verify]"
+# Metadata, diff, HF range inspection, and LoRA preflight (zero required dependencies)
+pip install tensor-xray
+
+# Rich terminal tables
+pip install "tensor-xray[cli]"
+
+# Local numerical merge verification and live PyTorch audits
+pip install "tensor-xray[cli,verify]"
+```
+
+---
+
+## 30-Second Quickstart
+
+### 1. Try it completely offline
+
+```sh
 python -m examples.demo demo-files
-txray inspect demo-files/base.safetensors
+txray inspect demo-files/base.safetensors --summary
 txray lora demo-files/base.safetensors demo-files/adapter.safetensors
 txray merge demo-files/base.safetensors demo-files/adapter.safetensors demo-files/merged.safetensors --scale 1
 ```
 
-Now change the last filename to `demo-files/skipped.safetensors`. The headers still match, but the update is missing. Expect a `values` finding for `proj.weight` and exit code 1.
+Now swap `merged.safetensors` for `skipped.safetensors` — the headers are identical, yet `txray merge` exits `1` and flags `proj.weight` with `update_ratio=0.0 (merge appears skipped)`.
 
-The demo also gives a shared embedding and output layer conflicting checkpoint values. PyTorch accepts every key. Tensor X-Ray shows which entry lost its value.
-
-## Inspect a split model or adapter
-
-A large model often ships as several files and a JSON index. Give the index to
-`inspect`, `diff` or `lora` wherever you would use one Safetensors file. The
-offline demo above writes the same adapter in both formats. Try these after
-running it.
+### 2. Inspect a remote Hugging Face model without downloading weights
 
 ```sh
-txray inspect demo-files/adapter.safetensors.index.json --json
-txray diff demo-files/adapter.safetensors demo-files/adapter.safetensors.index.json --json
-txray lora demo-files/base.safetensors demo-files/adapter.safetensors.index.json --json
+# Accepts hf:org/repo, hf:org/repo@revision, direct URLs, local files, or directories
+txray inspect hf:Qwen/Qwen2.5-7B-Instruct --summary
+txray --json inspect hf:google-bert/bert-base-uncased
 ```
 
-Expect two tensors and no structural differences or LoRA issues. To inspect a
-split base model, use its `model.safetensors.index.json` path or direct URL.
-The Python entry point is still `inspect(source)`.
+Real output (live run, 1.85s pinned check):
 
-The reader fetches the index once and reads the eight-byte prefix and header
-of each referenced shard. For two remote shards this means five requests before
-redirects. Both byte totals include the index once. The reader checks the
-`weight_map` against every referenced header and reports missing, duplicated,
-misplaced or unlisted tensors. It cannot discover files absent from the index
-or prove the values are correct. It does not use optional `metadata.total_size`
-as evidence.
+```text
+Tensor X-Ray 0.1.0a4  /  ok
+339 tensors across 4 shards | 7.62B params | 66,616 of 15,231,299,640 bytes
+read (99.99% avoided)
+┌───────┬─────────┬────────┬───────────┐
+│ Dtype │ Tensors │ Params │ Size      │
+├───────┼─────────┼────────┼───────────┤
+│ BF16  │ 339     │ 7.62B  │ 14.19 GiB │
+└───────┴─────────┴────────┴───────────┘
+Est. memory: BF16/FP16 ~14.19 GiB | INT8 ~7.80 GiB | INT4 ~4.26 GiB | FP32
+AdamW train ~113.48 GiB
+```
 
-Use trusted, revision-pinned URLs. Each shard is resolved beside the original
-index URL, without copying URL query parameters. Local shard targets must
-resolve to regular files in the same directory. Use plain ASCII sibling names
-such as `model-00001-of-00002.safetensors`. Subdirectories are unsupported.
-The limits are 256 shards, 16 MiB per header and 16 MiB for the index. Combined
-memory usage depends on the number of tensors. Numerical `merge` still needs
-three separate local, unsharded files.
+For private or gated Hugging Face repos, set `HF_TOKEN` (sent **only** to `huggingface.co` / `hf.co` hosts; stripped on redirects).
 
-## Inspect a remote model
+Remote sharded checkpoints fetch shard headers concurrently using thread-local HTTP keep-alive connections (`--workers 4` by default). On large models, `inspect` automatically prints a dtype breakdown, total parameter count, transfer savings percentage, and rough GiB memory estimates, capping the per-tensor table unless you pass `--all` or `--filter`.
 
-For metadata only, install with `python -m pip install .` or run `python -m tensor_xray` in the source directory. The optional `cli` extra adds Rich tables.
+### 3. Check LoRA compatibility (with `adapter_config.json`)
 
 ```sh
-txray inspect https://huggingface.co/google-bert/bert-base-uncased/resolve/main/model.safetensors --json
+txray lora hf:Qwen/Qwen2.5-7B-Instruct ./my-adapter-dir
+txray lora base.safetensors adapter_model.safetensors --adapter-config adapter_config.json --json
 ```
 
-A live run on 25 December 2026 read **24,056 bytes** to describe **206 tensors** in a **440,449,768-byte** file. These are header and prefix bytes returned to the reader. Network overhead, process memory and elapsed time are separate measurements. The main branch can change. Pin a commit in the URL for repeatable comparisons.
+When `adapter_config.json` sits beside the adapter (local or remote), Tensor X-Ray automatically checks:
+- `missing_target_module` (possible silent PEFT skip)
+- `rank_mismatch` (declared `r` vs. tensor rank)
+- `mixed_dtype` warnings (e.g., `F32` adapter vs. `BF16` base)
+- `fan_in_fan_out` transposed `Conv1D` weights (e.g., GPT-2)
+- Explicit refusal/hints for DoRA (`lora_magnitude_vector`), quantized bases (`qweight`, `quant_state`, `weight_scale_inv`), Diffusers/Kohya `lora_down`/`lora_up`, named adapter keys (`.default.`), and `model.` prefix mismatches.
 
-| Command | What it checks | Inputs |
-| --- | --- | --- |
-| `txray inspect FILE` | Names, dimensions, dtype, offsets and declared file size | Path or direct HTTP(S) file URL |
-| `txray diff BEFORE AFTER` | Added, removed or structurally changed tensors | Paths or URLs |
-| `txray lora BASE ADAPTER` | Matching targets and dimensions for B × A | Paths or URLs |
-| `txray merge BASE ADAPTER MERGED --scale 2` | Numerical agreement with W + 2 × B × A and unchanged other weights | Local single files only |
+### 4. Verify a single-file or sharded LoRA merge
 
-Append `--json` to any command. Exit codes are **0** for a clean check, **1** for findings or differences, and **2** for invalid input or a read error. A structural diff can be empty even when values differ.
+```sh
+# Scale is read automatically from sibling adapter_config.json (handles rsLoRA & patterns)
+txray merge ./base-dir ./adapter-dir ./merged-dir
 
-## Audit a live model
+# Or override scale and tolerances explicitly
+txray merge base.safetensors adapter.safetensors merged.safetensors --scale 2 --rtol 1e-3 --atol 1e-3
+```
 
-Use a complete, independent tensor snapshot. Passing the live model's own state dictionary can conceal errors because it can share storage. In this example the caller supplies the model and its current optimizer.
+---
+
+## Audit a Live PyTorch Model and Optimizer
+
+Pass an **independent** tensor snapshot (never `model.state_dict()`, which can share live storage).
 
 ```python
 from safetensors.torch import load_file
 from tensor_xray import verify_load
 
-
-def audit(model, optimizer, path):
-    expected = load_file(path, device="cpu")
-    findings = verify_load(model, expected, optimizer)
-    for issue in findings:
-        print(issue.code, issue.tensor, issue.detail)
-    return findings
+expected = load_file("checkpoint.safetensors", device="cpu")
+findings = verify_load(
+    model,
+    expected,
+    optimizer=optimizer,
+    tied=[("embed.weight", "head.weight")],
+)
+for issue in findings:
+    print(issue.severity, issue.code, issue.tensor, issue.detail)
 ```
 
-Pass `tied=[("embed.weight", "head.weight")]` if these names must reference the same Parameter. Values are compared exactly by default. Use explicit `rtol` and `atol` for floating-point tolerances. A stale optimizer finding means a referenced parameter is absent from the model. This check cannot detect reordered momentum buffers.
+Catches:
+- Missing/extra keys (`key`), shape/dtype mismatches (`layout`), unmaterialized tensors (`meta`), `NaN`/`Inf` (`nonfinite`), and value mismatches (`values`) with diff metrics.
+- Broken `Parameter` identity (`untied`, noting when distinct `Parameter` objects share storage).
+- Stale `optimizer.param_groups` references (`stale_optimizer`), duplicate entries (`duplicate_optimizer_param`), and orphaned `optimizer.state` buffers (`orphaned_optimizer_state`).
 
-## Boundaries
+---
 
-- Safetensors files and `.safetensors.index.json` indexes only. No GGUF, ONNX, pickle, private Hub authentication or GPU memory prediction. Only use trusted URLs. Servers must honor byte ranges. Header limit is 16 MiB.
-- Linear adapters use `<module>.lora_A.weight` and `<module>.lora_B.weight`. One optional `base_model.model.` prefix is recognized. Quantized, convolutional, mixed-rank scaling schemes and DoRA merges are outside this version.
-- Supply the actual uniform scale, typically alpha divided by rank. Merge checks read tensor values and can need several copies of the largest layer. They use float32 arithmetic for lower precision weights and float64 for F64 bases. Different rounding strategies may give differences. Python defaults are rtol 1e-5 and atol 1e-6 for updated weights.
-- Live verification assumes a dense tensor-only state dictionary with matching names, dtypes and keys. Some exports deliberately omit shared aliases. Inspect findings before treating them as bugs.
-- A shape match says nothing about the training data, correct base revision or model quality. This tool does not scan for malware.
+## CLI Reference
 
-## Work with us
+| Command | Purpose | Key Flags |
+| --- | --- | --- |
+| `txray inspect TARGET` | Header, dtype breakdown, params, savings %, est. memory | `--summary`, `--all`, `--filter PAT`, `--limit N`, `--workers N` |
+| `txray diff BEFORE AFTER` | Structural diff (names, shapes, dtypes) + bytes avoided | `--workers N` |
+| `txray lora BASE ADAPTER` | Linear LoRA + `adapter_config.json` preflight | `--adapter-config PATH_OR_URL`, `--workers N` |
+| `txray merge BASE ADAPTER MERGED` | Local single-file or sharded numerical merge check | `--scale F`, `--rtol F`, `--atol F`, `--adapter-config PATH` |
 
-Start with [CONTEXT.md](CONTEXT.md) for the current handoff. See [CONTRIBUTING.md](CONTRIBUTING.md) for the test workflow. The project is under the [MIT license](LICENSE).
+Global flags: `--json` (accepted before **or** after any subcommand) and `--version`.
+
+**Exit codes:** `0` = ok (or warnings only), `1` = errors or structural differences, `2` = invalid input or I/O error.
+
+---
+
+## CI/CD Gate Example (GitHub Actions)
+
+```yaml
+- name: Verify LoRA merge
+  run: |
+    pip install "tensor-xray[verify]"
+    txray --json merge ./base ./adapter ./merged > merge-report.json
+```
+
+---
+
+## How Tensor X-Ray Compares
+
+| Capability | `huggingface_hub` | `sft-cli` | `lora-mergecheck` | **Tensor X-Ray** |
+| --- | :---: | :---: | :---: | :---: |
+| Zero-dependency remote HTTP range inspection | No (needs hub stack) | Local focus | No | **Yes** |
+| `adapter_config.json` (rsLoRA / patterns / skipped targets) | No | No | Partial | **Yes** |
+| Sharded numerical merge verification | No | No | Yes | **Yes** |
+| Higham summand rounding check (BF16/FP16) | No | No | ULP-based | **Yes** |
+| Live PyTorch `verify_load` + `optimizer.state` audit | No | No | No | **Yes** |
+| Interactive TUI / tensor editing / SVD resize | No | **Yes** | No | No (deliberate) |
+
+---
+
+## Benchmarks (Reproducible Locally)
+
+Run `python -B -m examples.benchmark` (1,024 tensors, ~16 MiB synthetic payload, 31 warm local reads, Windows / Python 3.13):
+
+| Layout | Metadata Read | Total File Bytes | Median | p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Single file | 95,848 B | 16,873,064 B | 3.16 ms | 4.28 ms |
+| 4-shard index | 137,562 B | 16,914,778 B | 7.60 ms | 9.23 ms |
+
+Remote snapshot recorded in `CONTEXT.md` (25 Dec 2026): `google-bert/bert-base-uncased` read **24,056 bytes** to inspect **206 tensors** in a **440,449,768-byte** file (>99.99% payload avoided). Measurements cover response bodies only — exclude TCP/TLS/redirect overhead.
+
+---
+
+## Boundaries & Honest Non-Claims
+
+- Supports Safetensors and `.safetensors.index.json` only (no GGUF, ONNX, pickle, or PyTorch DCP).
+- Does **not** execute model code or deserialize pickles during inspection.
+- Structural `lora` / `diff` passes **cannot** prove training quality, identical base weights across same-shaped checkpoints (e.g., Base vs. Instruct), or non-zero trained updates.
+- Merge checks verify linear PEFT `lora_A`/`lora_B` weights. DoRA magnitude vectors, Diffusers `lora_down`/`lora_up`, and quantized merge math are intentionally refused with clear explanations instead of guessing.
+- Memory estimates are rough parameter-count lower bounds (exclude KV cache, activations, and runtime allocator overhead).
+- Pre-release alpha (`0.1.0a4`). Only inspect trusted URLs.
+
+---
+
+## Contributing & Documentation
+
+- [CHANGELOG.md](CHANGELOG.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) · [CONTEXT.md](CONTEXT.md)
+- License: [MIT](LICENSE)

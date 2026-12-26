@@ -1,0 +1,35 @@
+# Changelog
+
+All notable changes to Tensor X-Ray are documented in this file.
+
+## 0.1.0a4 (unreleased)
+
+### Added
+- `adapter_config.json` auto-discovery and loader (`load_adapter_config`, `discover_adapter_config`, `AdapterConfig`) supporting `use_rslora`, `rank_pattern`, `alpha_pattern`, `fan_in_fan_out`, `target_modules` (missing-target warnings), `modules_to_save`, and `use_dora` detection.
+- Sharded local checkpoint support for `verify_merge` with LRU-bounded open file handles (`_CheckpointReader`).
+- Hugging Face shorthand (`hf:org/repo` and `hf:org/repo@revision`), local directory auto-resolution, and `HF_TOKEN` support scoped strictly to Hugging Face hosts.
+- Thread-local HTTP keep-alive connection pooling, bounded concurrent remote shard header fetching (`--workers`), `User-Agent`, and transient retry/backoff (`429`, `502`, `503`, `504`).
+- Quantitative merge diagnostics (`max_abs_diff`, `max_rel_diff`, `max_ulp`, `mismatched_pct`, `update_ratio`) and explicit leftover unmerged LoRA tensor hints.
+- Higham summand rounding-bound check for native BF16/FP16 merges (emits `rounding` warning instead of false-positive hard failure).
+- Richer `verify_load` checks: `orphaned_optimizer_state`, `duplicate_optimizer_param`, and storage-aliasing note on `untied`.
+- Enriched `txray inspect` output (total params, dtype breakdown, payload bytes, savings %, rough GiB memory estimates, `--summary`, `--all`, `--filter`, `--limit`), transfer stats on `diff`/`lora`, `--rtol`/`--atol`/`--adapter-config` on `merge`, global `--json`, and `--version`.
+- Full type annotations and PEP 561 `py.typed` marker.
+- GitHub Actions Windows unit tests, `mypy`, PyPI Trusted Publishing workflow (`release.yml`), issue/PR templates, and `SECURITY.md`.
+
+### Fixed
+- Eliminated false positives on valid native-dtype BF16/FP16 LoRA merges under hardcoded `1e-5`/`1e-6` tolerances.
+- Fixed uppercase HTTP/HTTPS URL schemes falling through to local filesystem paths.
+- Made `Content-Encoding: identity` check case-insensitive per RFC 9110.
+- Rejected `bool` values passed as `scale`, `rtol`, or `atol`.
+- Rejected non-standard JSON constants (`NaN`, `Infinity`, `-Infinity`) in headers and indexes.
+- Replaced full `ascii()` quoting in Rich output with targeted control-character escaping.
+- Reduced per-layer merge memory via in-place accumulation and lazy rounding diagnostics.
+
+## 0.1.0a3
+- Added tolerance/scale validation, interrupted-response CLI handling, `benchmark.py`, `MANIFEST.in`, and `release_check.py`.
+
+## 0.1.0a2
+- Added indexed Safetensors support (`tensor_xray/index.py`).
+
+## 0.1.0a1
+- Initial alpha with bounded Safetensors header inspection, linear LoRA shape checking, and `verify_load`/`verify_merge`.

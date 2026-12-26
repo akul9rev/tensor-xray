@@ -3,7 +3,6 @@ import unittest
 from pathlib import Path
 
 import torch
-from safetensors.torch import save_file
 
 from tensor_xray import verify_load, verify_merge
 
@@ -38,6 +37,8 @@ class Runtime(unittest.TestCase):
             )
 
     def test_merge(self):
+        from safetensors.torch import save_file
+
         with tempfile.TemporaryDirectory() as tmp:
             src, adapter, out = [
                 str(Path(tmp) / key) for key in ("src", "adapter", "out")
@@ -61,3 +62,68 @@ class Runtime(unittest.TestCase):
                     [f.tensor for f in verify_merge(src, adapter, out, scale=0.5)],
                     issues,
                 )
+
+    def test_sharded_merge_and_config_autoscale_and_leftover_lora(self):
+        import json
+
+        from safetensors.torch import save_file
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base_dir = root / "base"
+            adapter_dir = root / "adapter"
+            merged_dir = root / "merged"
+            for d in (base_dir, adapter_dir, merged_dir):
+                d.mkdir()
+            w = torch.eye(4, dtype=torch.bfloat16)
+            bias = torch.zeros(4, dtype=torch.bfloat16)
+            a = torch.randn(2, 4, dtype=torch.bfloat16) * 0.25
+            b = torch.randn(4, 2, dtype=torch.bfloat16) * 0.25
+            scale = 8 / (2**0.5)  # rsLoRA: alpha / sqrt(r)
+            merged_w = (w.float() + scale * (b.float() @ a.float())).to(torch.bfloat16)
+
+            for folder, proj in ((base_dir, w), (merged_dir, merged_w)):
+                save_file({"proj.weight": proj}, str(folder / "part-1.safetensors"))
+                save_file({"proj.bias": bias}, str(folder / "part-2.safetensors"))
+                (folder / "model.safetensors.index.json").write_text(
+                    json.dumps(
+                        {
+                            "weight_map": {
+                                "proj.weight": "part-1.safetensors",
+                                "proj.bias": "part-2.safetensors",
+                            }
+                        }
+                    ),
+                    encoding="utf8",
+                )
+            save_file(
+                {"proj.lora_A.weight": a, "proj.lora_B.weight": b},
+                str(adapter_dir / "adapter_model.safetensors"),
+            )
+            (adapter_dir / "adapter_config.json").write_text(
+                json.dumps(
+                    {
+                        "peft_type": "LORA",
+                        "r": 2,
+                        "lora_alpha": 8,
+                        "use_rslora": True,
+                        "target_modules": ["proj"],
+                    }
+                ),
+                encoding="utf8",
+            )
+            ok = verify_merge(base_dir, adapter_dir, merged_dir)
+            self.assertEqual([i for i in ok if i.severity == "error"], [])
+
+            # Leftover unmerged LoRA tensor in merged output is flagged explicitly.
+            bad_merged = root / "bad_merged.safetensors"
+            save_file(
+                {
+                    "proj.weight": merged_w,
+                    "proj.bias": bias,
+                    "proj.lora_A.weight": a,
+                },
+                str(bad_merged),
+            )
+            leftover = verify_merge(base_dir, adapter_dir, bad_merged)
+            self.assertTrue(any("leftover unmerged LoRA" in i.detail for i in leftover))

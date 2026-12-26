@@ -1,22 +1,65 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "tensor-xray"
-version = "0.1.0a2"
-description = "Inspect Safetensors, check linear LoRA shapes and audit live PyTorch loads"
+version = "0.1.0a4"
+description = "Preflight Safetensors headers, catch broken LoRA merges, and audit live PyTorch reloads"
 readme = "README.md"
 requires-python = ">=3.10"
-license = {file = "LICENSE"}
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Tensor X-Ray contributors" }]
+keywords = [
+    "safetensors",
+    "lora",
+    "peft",
+    "pytorch",
+    "llm",
+    "huggingface",
+    "checkpoints",
+    "mlops",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Software Development :: Quality Assurance",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Homepage = "https://github.com/akul9rev/tensor-xray"
+Repository = "https://github.com/akul9rev/tensor-xray"
+Issues = "https://github.com/akul9rev/tensor-xray/issues"
+Changelog = "https://github.com/akul9rev/tensor-xray/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 cli = ["rich>=13"]
-verify = ["torch>=2.1", "safetensors>=0.4"]
-dev = ["ruff>=0.9"]
+verify = ["torch>=2.1", "safetensors>=0.4", "numpy>=1.23"]
+dev = ["ruff>=0.9", "mypy>=1.10"]
 
 [project.scripts]
 txray = "tensor_xray.__main__:main"
 
 [tool.setuptools]
 packages = ["tensor_xray"]
+
+[tool.setuptools.package-data]
+tensor_xray = ["py.typed"]
+
+[tool.ruff]
+target-version = "py310"
+
+[tool.mypy]
+python_version = "3.10"
+ignore_missing_imports = true
+warn_unused_ignores = true

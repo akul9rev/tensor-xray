@@ -185,8 +185,20 @@ class Index(unittest.TestCase):
             expected.extend(
                 [(file.name, "bytes=0-7"), (file.name, f"bytes=8-{length + 7}")]
             )
-        self.assertEqual(requests, expected)
+        self.assertEqual(requests[0], expected[0])
+        self.assertCountEqual(requests, expected)
+        for file in (self.first, self.second):
+            file_reqs = [interval for name, interval in requests if name == file.name]
+            length = struct.unpack("<Q", file.read_bytes()[:8])[0]
+            self.assertEqual(file_reqs, ["bytes=0-7", f"bytes=8-{length + 7}"])
 
-    def test_no_numerical_merge_from_index(self):
-        with self.assertRaisesRegex(ValueError, "single files"):
-            verify_merge(self.index, self.first, self.second, scale=1)
+    def test_no_remote_numerical_merge(self):
+        with self.assertRaisesRegex(ValueError, "local"):
+            verify_merge(
+                "https://example.org/model.safetensors.index.json",
+                self.first,
+                self.second,
+                scale=1,
+            )
+        with self.assertRaisesRegex(ValueError, "local"):
+            verify_merge("hf:org/repo", self.first, self.second, scale=1)

@@ -19,7 +19,7 @@ Connect two checks through a shared tensor description. Read only the Safetensor
 
 ## Scope and decisions
 
-Current scope (0.1.0a2) extends item 1 to indexed Safetensors for metadata operations. Numerical verification still uses individual files. See entries 09 and 10.
+Current scope (0.1.0a3) extends item 1 to indexed Safetensors for metadata operations. Numerical verification still uses individual files. See entries 09 and 10.
 
 1. Start with one Safetensors file per source and standard linear LoRA A/B pairs. A single well-tested path gives clearer evidence than partial support across unrelated formats.
 2. Keep inspection independent of PyTorch. Use an optional local verification layer for numerical claims. A header cannot establish the contents of a weight, prove the base revision or guarantee a successful merge.
@@ -115,3 +115,43 @@ Append the dated record before each handoff. Include failed experiments and corr
 - ruff check . and ruff format --check . passed. Ran python -m examples.demo with a fresh output path. Both adapter layouts and correct merge passed. A skipped merge and a shared-weight overwrite produced the expected values findings. The CLI diff of flat and split adapters was clean.
 - Built with python -m pip wheel --no-deps --no-build-isolation --no-index . -w dist. Installed the wheel into an isolated target with --no-index --no-deps. From outside the checkout, Python -S with that target on PYTHONPATH imported the installed package and returned status ok for inspect and lora on the split fixture.
 - Next: verify a pinned sharded checkpoint online, then test a real PEFT export and a deliberately mismatched control. Keep GGUF exploratory. No publication or license approval.
+
+## 2026-12-26 / 11 / Integration checks on feature/sharded-inspection
+
+- Added independent manual workflow jobs and integration tests. See CONTRIBUTING.md for commands. Kept the network and PEFT dependencies out of the default suite.
+- Verified the published Qwen/Qwen2.5-7B-Instruct index at https://huggingface.co/Qwen/Qwen2.5-7B-Instruct/blob/main/model.safetensors.index.json via web access. Extracted all 339 assignments and exercised _group locally (82, 97, 97, 63). The published metadata reports 15,231,233,024 payload bytes. This checks the manifest only. The HTTP test pins a09a35458c702b33eeacc393d103063234e8bc28.
+- Initially verify_merge imported safetensors before rejecting index inputs. Moved the import after validation and limited the test helper import to test_merge. No skipped tests. Windows Python 3.13, python -m unittest discover -s tests -v now runs 18 tests, 16 pass including the index rejection and three live PyTorch checks. test_http hits WinError 10013 and test_merge needs safetensors. CLI lora passed on the existing local split adapter.
+- Remote integration stopped at DNS resolution (11001). PEFT integration could not import peft. Ruff unavailable. Next run both manual jobs and the complete CPU suite in a connected environment before claiming integration support.
+
+## 2026-12-26 / 12 / Local alpha 0.1.0a3 on feature/sharded-inspection
+
+- Rejected nonfinite and negative tolerances, checked invalid scales before optional imports, and handled interrupted HTTP responses in CLI JSON. Added Content-Length validation and offline HTTPResponse tests. Kept the original loopback and file-backed tests enabled.
+- Separated the layer comparison in runtime.py from file access. Four floating types passed rectangular correct, skipped and altered-bias controls. Independently decoded the saved F32 demo payloads with torch.frombuffer for a local arithmetic check. Correct merge returned no findings and skipped merge returned values on proj.weight. This does not exercise safe_open.
+- python -m unittest discover -s tests -v on Windows Python 3.13.2, torch 2.8.0: 23 passed out of 25. test_http blocked by WinError 10013, test_merge lacks safetensors. PyPI DNS failed with 11001. The live integrations and Ruff remain outstanding.
+- python -m examples.benchmark uses 31 timed local warm reads per layout. Validate each distinct shard filename once. Before change the four-shard median was 26.282 ms in one run. After change three run medians ranged from 18.795 to 23.416 ms (flat 5.686 to 7.155 ms). This is a local observation, not a general speed guarantee.
+- Added MANIFEST.in, modern license metadata and Windows/Linux build jobs. Built the sdist with setuptools.build_meta.build_sdist and ran python -m pip wheel --no-deps --no-build-isolation --no-index on the archive. Installed the resulting wheel in a new empty Windows venv outside the repository. CLI inspect, diff and lora passed on the split demo. Invalid scale returned JSON and code 2.
+- Remaining release checks: full suite with dependencies, live pinned checkpoint and PEFT integration, Ruff, Linux packaging and Twine checks. The project has no Git remote. Confirm ownership, license and distribution name before any public release.
+
+## 2026-12-26 / 13 / Release validation follow-up
+
+- Replayed the public Qwen2.5-7B-Instruct weight map with simulated BF16 shard headers derived from config.json. The offline replay matched 339 tensors, 15,231,233,024 payload bytes and both adapter controls. No real shard data was transferred. This is distinct from a live range test.
+- Added release_check.py for a connected Windows or Linux host and packaged it in the source distribution. The manual Alpha release checks workflow now includes the CPU and packaging matrix. No publishing step.
+- The local run reported failed steps for the pinned checkpoint, build tools and CPU PyTorch in the temporary environment. DNS resolution failed. WSL access was denied and the Docker engine was unavailable. Unit suite remains 23/25 with the same two environment errors. No hosted job was run.
+
+## 2026-12-26 / 14 / Windows release-check fixes
+
+- The connected Windows run reported PEFT success and failures for lint, format, unit tests and demo. Its final summary did not include the earlier tracebacks. Reused cached wheels to reproduce the issues.
+- Combined nested context managers, normalized mixed line endings and verified Ruff 0.17.8 check and format on all Python files. Safetensors 0.8.0 imports NumPy during save_file. The verification extra now installs NumPy before unit tests and demo, independently of later PEFT installation.
+- Confirmed the demo failed with NumPy unavailable. With NumPy 2.5.5, both the file-backed merge test and demo passed on PyTorch 2.16.0+cpu. The demo correctly flagged skipped merges and conflicting shared weights. Local suite passed 24 of 25. The unchanged HTTP loopback test hit WinError 10013 under local network restrictions. A connected full rerun is still needed.
+
+## 2026-12-26 / 15 / Alpha 0.1.0a4 upgrade (config-aware, sharded merge, Higham rounding, keep-alive, HF shorthand)
+
+- Added `tensor_xray/config.py` (`AdapterConfig`, `load_adapter_config`, `discover_adapter_config`) supporting `use_rslora`, `rank_pattern`, `alpha_pattern`, `fan_in_fan_out`, `target_modules` (missing-target warnings), `modules_to_save`, and `use_dora` detection.
+- Fixed BF16/FP16 merge false positives by adding dtype-aware defaults and a lazy Higham summand rounding check (`rounding` warning vs hard `values` error), plus quantitative diff metrics (`max_abs_diff`, `max_rel_diff`, `max_ulp`, `mismatched_pct`, `update_ratio`).
+- Extended `verify_merge` to support local sharded `.safetensors.index.json` checkpoints via LRU-bounded `_CheckpointReader`, auto-scale from `adapter_config.json`, leftover `lora_` key hints, and in-place accumulation.
+- Extended `verify_load` to detect `orphaned_optimizer_state`, `duplicate_optimizer_param`, and storage-level aliasing on `untied`.
+- Added thread-local HTTP keep-alive pooling, bounded concurrent remote shard reads (`--workers`), `hf:org/repo[@rev]` shorthand with host-scoped `HF_TOKEN`, local directory resolution, `User-Agent`, and transient retry/backoff.
+- Fixed uppercase URL schemes, case-insensitive `Content-Encoding: identity`, `bool` rejection for `scale`/`rtol`/`atol`, and non-standard JSON constants (`NaN`/`Infinity`).
+- Polished CLI (`--version`, global `--json`, `--summary`, `--all`, `--filter`, `--limit`, `--rtol`, `--atol`, `--adapter-config`, targeted control-char escaping, summary dtype/memory stats, transfer stats on `diff`/`lora`), added `py.typed`, updated `pyproject.toml`, `README.md`, `CHANGELOG.md`, `SECURITY.md`, GitHub Actions (`tests.yml` with Windows unit tests + `mypy`, `release.yml`), and issue/PR templates.
+- Verified on Windows Python 3.13: `ruff format --check .` (24 files), `ruff check .`, all 36/36 unit tests (including `test_merge` and sharded `verify_merge` with rsLoRA auto-scale & leftover `lora_` detection), `integration.test_peft` (F32 + BF16 + `use_rslora=True`), `integration.test_remote` with `-W error::ResourceWarning` (live pinned `Qwen/Qwen2.5-7B-Instruct`, 66,616 of 15,231,299,640 bytes read), `examples.demo` + Rich CLI (`hf:` shorthand, `--summary`, good & skipped merge exit codes), `build --no-isolation`, `twine check --strict`, and clean empty-venv wheel install (`py.typed` included, `pip check` clean).
+- Remaining manual steps requiring maintainer account/repo: run `mypy tensor_xray` (not cached offline here), push to GitHub, confirm green GitHub Actions across Ubuntu/Windows, confirm `LICENSE` copyright holder, verify `tensor-xray` is unreserved on PyPI, and publish via TestPyPI / Trusted Publishing.

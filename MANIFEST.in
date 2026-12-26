@@ -1,0 +1,6 @@
+include README.md LICENSE CONTRIBUTING.md CHANGELOG.md SECURITY.md CONTEXT.md
+recursive-include examples *.py
+recursive-include tests *.py
+recursive-include integration *.py
+include release_check.py
+include tensor_xray/py.typed

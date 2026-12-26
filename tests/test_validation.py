@@ -1,0 +1,213 @@
+"""Offline checks for the HTTP reader and numerical comparisons."""
+
+import io
+import json
+import struct
+import unittest
+from contextlib import redirect_stdout
+from http.client import HTTPResponse, IncompleteRead
+from unittest.mock import Mock, patch
+
+import torch
+
+from tensor_xray import inspect, verify_load, verify_merge
+from tensor_xray.__main__ import main
+from tensor_xray.runtime import _verify_values
+
+
+def response(body, interval, *, status=206, tag="v1", encoding="identity", size=None):
+    wire = (
+        f"HTTP/1.1 {status} Test\r\n"
+        f"Content-Range: bytes {interval}\r\n"
+        f"Content-Length: {len(body) if size is None else size}\r\n"
+        f"Content-Encoding: {encoding}\r\n"
+        f'ETag: "{tag}"\r\n\r\n'
+    ).encode()
+    sock = Mock()
+    sock.makefile.return_value = io.BytesIO(wire + body)
+    result = HTTPResponse(sock)
+    result.begin()
+    return result
+
+
+class Transport(unittest.TestCase):
+    url = "https://example.org/model.safetensors"
+    prefix = struct.pack("<Q", 8)
+
+    def test_ranges(self):
+        replies = [
+            response(self.prefix, "0-7/16"),
+            response(b"{}      ", "8-15/16"),
+        ]
+        with patch("tensor_xray.header.urlopen", side_effect=replies) as get:
+            self.assertEqual(inspect(self.url).bytes_read, 16)
+        first, second = [call.args[0] for call in get.call_args_list]
+        self.assertEqual(first.get_header("Range"), "bytes=0-7")
+        self.assertEqual(second.get_header("Range"), "bytes=8-15")
+        self.assertEqual(second.get_header("If-match"), '"v1"')
+
+    def test_reject_bad_ranges(self):
+        for reply in [
+            response(self.prefix, "0-7/16", status=200),
+            response(self.prefix, "1-8/16"),
+            response(self.prefix, "0-7/16", encoding="gzip"),
+            response(self.prefix, "0-7/16", size=9),
+            response(self.prefix[:6], "0-7/16", size=8),
+        ]:
+            with patch("tensor_xray.header.urlopen", return_value=reply) as get:
+                with self.assertRaises(ValueError):
+                    inspect(self.url)
+                get.assert_called_once()
+
+    def test_case_insensitive_encoding_and_scheme(self):
+        replies = [
+            response(self.prefix, "0-7/16", encoding="Identity"),
+            response(b"{}      ", "8-15/16", encoding="IDENTITY"),
+        ]
+        with patch("tensor_xray.header.urlopen", side_effect=replies):
+            self.assertEqual(
+                inspect("HTTPS://example.org/model.safetensors").bytes_read, 16
+            )
+
+    def test_changed_snapshot(self):
+        for interval, tag in [("8-15/16", "v2"), ("8-15/17", "v1")]:
+            replies = [
+                response(self.prefix, "0-7/16"),
+                response(b"{}      ", interval, tag=tag),
+            ]
+            with (
+                patch("tensor_xray.header.urlopen", side_effect=replies),
+                self.assertRaisesRegex(ValueError, "changed"),
+            ):
+                inspect(self.url)
+
+    def test_interrupted_response_json(self):
+        with (
+            patch("sys.argv", ["txray", "inspect", self.url, "--json"]),
+            patch("tensor_xray.header.urlopen", side_effect=IncompleteRead(b"")),
+            redirect_stdout(io.StringIO()) as out,
+        ):
+            self.assertEqual(main(), 2)
+        self.assertEqual(json.loads(out.getvalue())["status"], "error")
+
+
+class Numerical(unittest.TestCase):
+    def test_invalid_tolerances(self):
+        for value in [float("inf"), float("nan"), -1, True, False]:
+            with self.assertRaisesRegex(ValueError, "Tolerances"):
+                verify_load(torch.nn.Linear(1, 1), {}, rtol=value)
+            with self.assertRaisesRegex(ValueError, "Tolerances"):
+                verify_merge("a", "b", "c", scale=1, atol=value)
+
+    def test_invalid_scale(self):
+        for value in [0, -1, float("inf"), float("nan"), True, False]:
+            with self.assertRaisesRegex(ValueError, "scale"):
+                verify_merge("a", "b", "c", scale=value)
+
+    def test_random_low_precision_merge_tolerances(self):
+        torch.manual_seed(0)
+        for dtype in [torch.float16, torch.bfloat16]:
+            with self.subTest(dtype=dtype):
+                w = torch.randn(64, 64, dtype=dtype)
+                a = torch.randn(8, 64, dtype=dtype)
+                b = torch.randn(64, 8, dtype=dtype)
+                scale = 2.0
+                merged_native = w + scale * (b @ a)
+                merged_fp32 = (w.float() + scale * (b.float() @ a.float())).to(dtype)
+                for candidate in (merged_native, merged_fp32):
+                    issues = _verify_values(
+                        {"w": w},
+                        {"w": ("a", "b")},
+                        {"w": w}.get,
+                        {"a": a, "b": b}.get,
+                        {"w": candidate}.get,
+                        scale,
+                        None,
+                        None,
+                    )
+                    # Native BF16/FP16 merges may emit a rounding warning, never a hard error.
+                    self.assertEqual([i for i in issues if i.severity == "error"], [])
+                    if candidate is merged_fp32:
+                        self.assertEqual(issues, [])
+                    else:
+                        self.assertTrue(all(i.code == "rounding" for i in issues))
+                skipped = _verify_values(
+                    {"w": w},
+                    {"w": ("a", "b")},
+                    {"w": w}.get,
+                    {"a": a, "b": b}.get,
+                    {"w": w}.get,
+                    scale,
+                    None,
+                    None,
+                )
+                self.assertEqual(len(skipped), 1)
+                self.assertEqual(skipped[0].metrics["update_ratio"], 0.0)
+                self.assertIn("skipped", skipped[0].detail)
+
+                # Wrong scale (e.g. rsLoRA alpha/sqrt(r) instead of alpha/r)
+                wrong_scale = scale / (8**0.5)
+                merged_wrong = (w.float() + wrong_scale * (b.float() @ a.float())).to(
+                    dtype
+                )
+                bad = _verify_values(
+                    {"w": w},
+                    {"w": ("a", "b")},
+                    {"w": w}.get,
+                    {"a": a, "b": b}.get,
+                    {"w": merged_wrong}.get,
+                    scale,
+                    None,
+                    None,
+                )
+                self.assertEqual(len(bad), 1)
+                self.assertIn("scale", bad[0].detail)
+
+    def test_optimizer_orphan_and_duplicate_and_storage_alias(self):
+        m = torch.nn.Linear(2, 2, bias=False)
+        ghost = torch.nn.Parameter(torch.zeros(2, 2))
+        opt = torch.optim.SGD([m.weight], lr=0.1)
+        opt.state[ghost] = {"momentum_buffer": torch.zeros(2, 2)}
+        state = {"weight": m.weight.detach().clone()}
+        codes = [f.code for f in verify_load(m, state, opt)]
+        self.assertIn("orphaned_optimizer_state", codes)
+
+        dup_opt = torch.optim.SGD([m.weight], lr=0.1)
+        dup_opt.param_groups.append({"params": [m.weight], "lr": 0.1})
+        codes = [f.code for f in verify_load(m, state, dup_opt)]
+        self.assertIn("duplicate_optimizer_param", codes)
+
+        tied_m = torch.nn.Module()
+        shared = torch.zeros(2)
+        tied_m.a = torch.nn.Parameter(shared)
+        tied_m.b = torch.nn.Parameter(shared.view(2))
+        tied_issues = verify_load(
+            tied_m, {"a": shared.clone(), "b": shared.clone()}, tied=[("a", "b")]
+        )
+        self.assertEqual(tied_issues[0].code, "untied")
+        self.assertIn("share storage", tied_issues[0].detail)
+
+    def test_rectangular_merge(self):
+        for dtype in [torch.float16, torch.bfloat16, torch.float32, torch.float64]:
+            with self.subTest(dtype=dtype):
+                w = torch.zeros(2, 3, dtype=dtype)
+                base = {"w": w, "bias": torch.zeros(2)}
+                a = torch.tensor([[1, 2, 3]], dtype=dtype)
+                b = torch.tensor([[2], [-4]], dtype=dtype)
+                correct = torch.tensor([[1, 2, 3], [-2, -4, -6]], dtype=dtype)
+                for output, bias, expected in [
+                    (correct, 0, []),
+                    (w, 0, ["w"]),
+                    (correct, 1e-7, ["bias"]),
+                ]:
+                    issues = _verify_values(
+                        base,
+                        {"w": ("a", "b")},
+                        base.get,
+                        {"a": a, "b": b}.get,
+                        {"w": output, "bias": torch.full((2,), float(bias))}.get,
+                        0.5,
+                        1e-5,
+                        1e-6,
+                    )
+                    self.assertEqual([i.tensor for i in issues], expected)

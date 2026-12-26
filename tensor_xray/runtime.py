@@ -1,16 +1,157 @@
 """Optional PyTorch checks. Callers retain ownership of the model and optimizer."""
 
+from __future__ import annotations
+
 import math
+from collections import OrderedDict
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
 
 from .checks import Finding, _plan, diff
-from .header import inspect, is_index
+from .config import AdapterConfig, discover_adapter_config, load_adapter_config
+from .header import inspect, is_index, is_url, resolve_source
+from .index import read_local_weight_map
 
 
-def _compare(name, expected, actual, rtol, atol):
+def _is_real_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _validate_tolerances(rtol: float | None, atol: float | None) -> None:
+    for label, value in (("rtol", rtol), ("atol", atol)):
+        if value is None:
+            continue
+        if not _is_real_number(value) or not math.isfinite(value) or value < 0:
+            raise ValueError("Tolerances must be finite and nonnegative")
+
+
+def _validate_scale(scale: float) -> float:
+    if not _is_real_number(scale) or not math.isfinite(scale) or scale <= 0:
+        raise ValueError("Supply a finite positive scale (alpha / rank)")
+    return float(scale)
+
+
+def dtype_default_tolerances(dtype: Any) -> tuple[float, float]:
+    """Return sensible dtype-aware (rtol, atol) defaults for merged floating weights."""
+    import torch
+
+    if dtype == torch.float64:
+        return (1e-12, 1e-12)
+    if dtype == torch.float32:
+        return (1e-5, 1e-6)
+    if dtype == torch.float16:
+        # ~2 ULP relative spacing in FP16 (eps = 9.7656e-4)
+        return (2.0 * torch.finfo(torch.float16).eps, 1e-4)
+    if dtype == torch.bfloat16:
+        # ~2 ULP relative spacing in BF16 (eps = 7.8125e-3)
+        return (2.0 * torch.finfo(torch.bfloat16).eps, 1e-3)
+    return (1e-5, 1e-6)
+
+
+def _compute_diff_metrics(
+    expected: Any,
+    actual: Any,
+    rtol: float,
+    atol: float,
+    base_weight: Any | None = None,
+) -> dict[str, int | float | str]:
+    import torch
+
+    metrics: dict[str, int | float | str] = {}
+    if not (expected.is_floating_point() or expected.is_complex()):
+        mismatch = (actual != expected).sum().item()
+        total = expected.numel()
+        metrics["mismatched_pct"] = round(100.0 * mismatch / max(total, 1), 4)
+        return metrics
+
+    exp_f = expected.to(
+        torch.float64 if expected.dtype == torch.float64 else torch.float32
+    )
+    act_f = actual.to(exp_f.dtype)
+    abs_diff = (act_f - exp_f).abs()
+    max_abs = float(abs_diff.max().item()) if abs_diff.numel() else 0.0
+    denom = exp_f.abs().clamp_min(1e-12)
+    max_rel = float((abs_diff / denom).max().item()) if abs_diff.numel() else 0.0
+    tol = atol + rtol * exp_f.abs()
+    mismatched = int((abs_diff > tol).sum().item()) if abs_diff.numel() else 0
+    metrics["max_abs_diff"] = float(f"{max_abs:.4g}")
+    metrics["max_rel_diff"] = float(f"{max_rel:.4g}")
+    metrics["mismatched_pct"] = round(100.0 * mismatched / max(abs_diff.numel(), 1), 4)
+    if expected.is_floating_point() and abs_diff.numel():
+        eps = torch.finfo(expected.dtype).eps
+        nonzero = exp_f.abs() > 0
+        if nonzero.any().item():
+            ulp = exp_f[nonzero].abs() * eps
+            metrics["max_ulp"] = float(
+                f"{float((abs_diff[nonzero] / ulp).max().item()):.4g}"
+            )
+    if base_weight is not None and abs_diff.numel():
+        base_f = base_weight.detach().to(exp_f.dtype)
+        exp_delta_norm = float((exp_f - base_f).norm().item())
+        act_delta_norm = float((act_f - base_f).norm().item())
+        if exp_delta_norm > 0:
+            ratio = act_delta_norm / exp_delta_norm
+            metrics["update_ratio"] = round(ratio, 4)
+    return metrics
+
+
+def _format_metrics(metrics: dict[str, int | float | str]) -> str:
+    parts = [f"{k}={v}" for k, v in metrics.items()]
+    note = ""
+    ratio = metrics.get("update_ratio")
+    if isinstance(ratio, (int, float)):
+        if ratio < 0.05:
+            note = " (merge appears skipped)"
+        elif abs(ratio - 1.0) > 0.15:
+            note = " (check LoRA scale / rsLoRA)"
+    return ", ".join(parts) + note
+
+
+def _is_native_rounding(
+    expected: Any,
+    actual: Any,
+    base_weight: Any,
+    raw_delta_scaled: Any,
+) -> bool:
+    """Return True if a low-precision mismatch is bounded by native-dtype rounding."""
+    import torch
+
+    if expected.dtype not in {torch.float16, torch.bfloat16}:
+        return False
+    eps = torch.finfo(expected.dtype).eps
+    exp_f = expected.to(torch.float32)
+    act_f = actual.to(torch.float32)
+    abs_diff = (act_f - exp_f).abs()
+    # Higham summand error bound covers catastrophic cancellation in W + s*(B@A).
+    operand_scale = base_weight.to(torch.float32).abs() + raw_delta_scaled.abs()
+    bound = (
+        4.0 * eps * operand_scale
+        + 2.0 * eps * exp_f.abs()
+        + torch.finfo(expected.dtype).tiny
+    )
+    return bool((abs_diff <= bound).all().item())
+
+
+def _compare(
+    name: str,
+    expected: Any,
+    actual: Any,
+    rtol: float,
+    atol: float,
+    *,
+    base_weight: Any | None = None,
+    raw_delta_factory: Callable[[], Any] | None = None,
+    allow_rounding_warning: bool = False,
+) -> Finding | None:
     import torch
 
     if expected.shape != actual.shape or expected.dtype != actual.dtype:
-        return Finding("layout", name, "Shape or dtype differs from checkpoint")
+        return Finding(
+            "layout",
+            name,
+            f"Shape or dtype differs from checkpoint (expected {tuple(expected.shape)} {expected.dtype}, got {tuple(actual.shape)} {actual.dtype})",
+        )
     if actual.is_meta or expected.is_meta:
         return Finding("meta", name, "Tensor has no materialized values")
     expected = expected.detach().to(actual.device)
@@ -25,13 +166,55 @@ def _compare(name, expected, actual, rtol, atol):
         else torch.equal(actual.detach(), expected)
     )
     if not equal:
-        return Finding("values", name, "Values disagree with expected tensor")
+        metrics = _compute_diff_metrics(
+            expected,
+            actual.detach(),
+            rtol,
+            atol,
+            base_weight=base_weight.to(actual.device)
+            if base_weight is not None
+            else None,
+        )
+        if (
+            allow_rounding_warning
+            and base_weight is not None
+            and raw_delta_factory is not None
+            and _is_native_rounding(
+                expected,
+                actual.detach(),
+                base_weight.to(actual.device),
+                raw_delta_factory().to(actual.device),
+            )
+        ):
+            return Finding(
+                "rounding",
+                name,
+                f"Matches within native {expected.dtype} rounding bound ({_format_metrics(metrics)})",
+                severity="warning",
+                metrics=metrics,
+            )
+        return Finding(
+            "values",
+            name,
+            f"Values disagree with expected tensor ({_format_metrics(metrics)})",
+            metrics=metrics,
+        )
+    return None
 
 
-def verify_load(model, expected, optimizer=None, *, tied=(), rtol=0.0, atol=0.0):
-    """Pass an independent snapshot, not a state_dict sharing live storage."""
+def verify_load(
+    model: Any,
+    expected: dict[str, Any],
+    optimizer: Any = None,
+    *,
+    tied: Any = (),
+    rtol: float = 0.0,
+    atol: float = 0.0,
+) -> list[Finding]:
+    """Audit a live PyTorch model and optimizer against an independent snapshot."""
+    _validate_tolerances(rtol, atol)
     actual = model.state_dict()
-    issues = []
+    issues: list[Finding] = []
     for key in sorted(expected.keys() | actual.keys()):
         if key not in expected or key not in actual:
             issues.append(
@@ -45,15 +228,29 @@ def verify_load(model, expected, optimizer=None, *, tied=(), rtol=0.0, atol=0.0)
             issues.append(issue)
     params = dict(model.named_parameters(remove_duplicate=False))
     for a, b in tied:
-        if a not in params or params[a] is not params.get(b):
+        pa, pb = params.get(a), params.get(b)
+        if pa is None or pa is not pb:
+            extra = ""
+            if (
+                pa is not None
+                and pb is not None
+                and pa.untyped_storage().data_ptr() == pb.untyped_storage().data_ptr()
+            ):
+                extra = " (tensors share storage but are distinct Parameter objects)"
             issues.append(
-                Finding("untied", a, f"Expected to share a Parameter with {b}")
+                Finding(
+                    "untied",
+                    a,
+                    f"Expected to share a Parameter with {b}{extra}",
+                )
             )
     if optimizer is not None:
         live = {id(p) for p in params.values()}
+        seen_in_groups: set[int] = set()
         for group_index, group in enumerate(optimizer.param_groups):
             for index, p in enumerate(group["params"]):
-                if id(p) not in live:
+                pid = id(p)
+                if pid not in live:
                     issues.append(
                         Finding(
                             "stale_optimizer",
@@ -61,50 +258,282 @@ def verify_load(model, expected, optimizer=None, *, tied=(), rtol=0.0, atol=0.0)
                             "Parameter is absent from current model",
                         )
                     )
+                elif pid in seen_in_groups:
+                    issues.append(
+                        Finding(
+                            "duplicate_optimizer_param",
+                            f"group[{group_index}].params[{index}]",
+                            "Parameter appears multiple times in optimizer param_groups",
+                        )
+                    )
+                else:
+                    seen_in_groups.add(pid)
+        state = getattr(optimizer, "state", None)
+        if isinstance(state, dict):
+            for index, param in enumerate(state.keys()):
+                if id(param) not in live:
+                    issues.append(
+                        Finding(
+                            "orphaned_optimizer_state",
+                            f"state[{index}]",
+                            "Optimizer state holds buffers for a parameter absent from current model",
+                        )
+                    )
     return issues
 
 
-def verify_merge(base, adapter, merged, *, scale, rtol=1e-5, atol=1e-6):
-    """Local standard linear LoRA, uniform scale. Check every tensor, including untouched ones."""
+class _CheckpointReader:
+    """Lazy tensor reader supporting single files and sharded indexes with bounded open handles."""
+
+    def __init__(self, path: str | Path, *, max_open: int = 8) -> None:
+        from safetensors import safe_open
+
+        self._safe_open = safe_open
+        self._max_open = max(1, max_open)
+        self._handles: OrderedDict[Path, Any] = OrderedDict()
+        resolved = resolve_source(path)
+        self._path = Path(resolved)
+        if is_index(resolved):
+            _, self._weight_map = read_local_weight_map(self._path)
+            self._single = None
+        else:
+            self._weight_map = None
+            self._single = self._safe_open(str(self._path), framework="pt")
+
+    def __enter__(self) -> _CheckpointReader:  # noqa: PYI034 - keep stdlib-only on Python 3.10
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        self._handles.clear()
+        self._single = None
+
+    def get_tensor(self, name: str) -> Any:
+        if self._single is not None:
+            return self._single.get_tensor(name)
+        assert self._weight_map is not None
+        shard = self._weight_map[name]
+        handle = self._handles.get(shard)
+        if handle is None:
+            if len(self._handles) >= self._max_open:
+                self._handles.popitem(last=False)
+            handle = self._safe_open(str(shard), framework="pt")
+            self._handles[shard] = handle
+        else:
+            self._handles.move_to_end(shard)
+        return handle.get_tensor(name)
+
+
+def _resolve_local_path(path: str | Path, label: str) -> str:
+    text = str(path)
+    if text.startswith("hf:") or is_url(text):
+        raise ValueError(
+            f"Merge verification requires local files or indexes ({label} is remote)"
+        )
+    resolved = resolve_source(path)
+    if is_url(resolved):
+        raise ValueError(
+            f"Merge verification requires local files or indexes ({label} is remote)"
+        )
+    return resolved
+
+
+def verify_merge(
+    base: str | Path,
+    adapter: str | Path,
+    merged: str | Path,
+    *,
+    scale: float | None = None,
+    rtol: float | None = None,
+    atol: float | None = None,
+    adapter_config: str | Path | AdapterConfig | None = None,
+) -> list[Finding]:
+    """Verify local single-file or sharded LoRA merge against base + scale * (B @ A)."""
+    base_path = _resolve_local_path(base, "base")
+    adapter_path = _resolve_local_path(adapter, "adapter")
+    merged_path = _resolve_local_path(merged, "merged")
+    if scale is not None:
+        scale = _validate_scale(scale)
+    _validate_tolerances(rtol, atol)
+
+    config: AdapterConfig | None
+    if isinstance(adapter_config, AdapterConfig):
+        config = adapter_config
+    elif adapter_config is not None:
+        config = load_adapter_config(adapter_config)
+    else:
+        config = discover_adapter_config(adapter_path)
+
+    if scale is None:
+        if config is None:
+            raise ValueError(
+                "Supply a finite positive scale (alpha / rank), or place adapter_config.json beside the adapter"
+            )
+        if config.lora_alpha is None or config.r is None:
+            raise ValueError(
+                "adapter_config.json lacks r/lora_alpha; supply an explicit scale"
+            )
+
     from safetensors import SafetensorError
 
-    if any(
-        is_index(str(path)) or str(path).startswith(("http://", "https://"))
-        for path in (base, adapter, merged)
-    ):
-        raise ValueError("Merge verification needs three local single files")
     try:
-        return _verify_files(base, adapter, merged, scale, rtol, atol)
+        return _verify_files(
+            base_path,
+            adapter_path,
+            merged_path,
+            scale,
+            rtol,
+            atol,
+            config,
+        )
     except SafetensorError as exc:
         raise ValueError(str(exc)) from exc
 
 
-def _verify_files(base, adapter, merged, scale, rtol, atol):
-    import torch
-    from safetensors import safe_open
-
-    if not math.isfinite(scale) or scale <= 0:
-        raise ValueError("Supply a finite positive scale (alpha / rank)")
+def _verify_files(
+    base: str,
+    adapter: str,
+    merged: str,
+    scale: float | None,
+    rtol: float | None,
+    atol: float | None,
+    config: AdapterConfig | None,
+) -> list[Finding]:
     original = inspect(base)
-    plan, issues = _plan(original, inspect(adapter))
-    issues.extend(diff(original, inspect(merged)))
-    if issues:
+    adapter_hdr = inspect(adapter)
+    plan, issues = _plan(original, adapter_hdr, config=config)
+    for change in diff(original, inspect(merged)):
+        if change.code == "added" and ".lora_" in change.tensor:
+            change = Finding(
+                change.code,
+                change.tensor,
+                f"{change.detail} (leftover unmerged LoRA tensor in merged checkpoint)",
+            )
+        issues.append(change)
+    errors = [i for i in issues if i.severity == "error"]
+    if errors:
         return issues
-    with (
-        safe_open(str(base), framework="pt") as src,
-        safe_open(str(adapter), framework="pt") as update,
-        safe_open(str(merged), framework="pt") as out,
-    ):
-        for key in sorted(original.tensors):
-            w = src.get_tensor(key)
-            if key in plan:
-                a, b = plan[key]
-                precision = torch.float64 if w.dtype == torch.float64 else torch.float32
-                delta = update.get_tensor(b).to(precision) @ update.get_tensor(a).to(
-                    precision
+
+    per_layer_scale: dict[str, float] = {}
+    for target_key, (a_key, _) in plan.items():
+        actual_rank = adapter_hdr.tensors[a_key].shape[0]
+        module_name = a_key.removesuffix(".lora_A.weight")
+        cfg_scale = (
+            config.scale_for(module_name, actual_rank=actual_rank)
+            if config is not None
+            else None
+        )
+        if scale is not None:
+            per_layer_scale[target_key] = scale
+            if (
+                config is not None
+                and cfg_scale is not None
+                and not math.isclose(scale, cfg_scale, rel_tol=1e-6, abs_tol=1e-9)
+            ):
+                hint = (
+                    " (use_rslora=true -> alpha / sqrt(r))" if config.use_rslora else ""
                 )
-                w = (w.to(precision) + scale * delta).to(w.dtype)
-            tol = (rtol, atol) if key in plan else (0.0, 0.0)
-            if issue := _compare(key, w, out.get_tensor(key), *tol):
-                issues.append(issue)
+                issues.append(
+                    Finding(
+                        "scale_mismatch",
+                        target_key,
+                        f"Explicit scale {scale:g} differs from adapter_config.json scale {cfg_scale:g}{hint}",
+                        severity="warning",
+                    )
+                )
+        else:
+            if cfg_scale is None:
+                raise ValueError(
+                    f"Cannot determine LoRA scale for {target_key!r}; supply --scale explicitly"
+                )
+            per_layer_scale[target_key] = cfg_scale
+
+    with (
+        _CheckpointReader(base) as src,
+        _CheckpointReader(adapter) as update,
+        _CheckpointReader(merged) as out,
+    ):
+        issues.extend(
+            _verify_values(
+                original.tensors,
+                plan,
+                src.get_tensor,
+                update.get_tensor,
+                out.get_tensor,
+                per_layer_scale
+                if len(set(per_layer_scale.values())) > 1
+                else next(iter(per_layer_scale.values()), 1.0),
+                rtol,
+                atol,
+                fan_in_fan_out=bool(config.fan_in_fan_out) if config else False,
+            )
+        )
+    return issues
+
+
+def _verify_values(
+    keys: Any,
+    plan: dict[str, tuple[str, str]],
+    source: Callable[[str], Any],
+    update: Callable[[str], Any],
+    output: Callable[[str], Any],
+    scale: float | dict[str, float],
+    rtol: float | None,
+    atol: float | None,
+    *,
+    fan_in_fan_out: bool = False,
+) -> list[Finding]:
+    import torch
+
+    issues: list[Finding] = []
+    for key in sorted(keys):
+        w = source(key)
+        base_for_diag = None
+        raw_delta_factory: Callable[[], Any] | None = None
+        auto_tol = False
+        if key in plan:
+            a_key, b_key = plan[key]
+            layer_scale = scale[key] if isinstance(scale, dict) else scale
+            precision = torch.float64 if w.dtype == torch.float64 else torch.float32
+            # Accumulate in-place to minimize peak per-layer RAM.
+            delta = update(b_key).to(precision) @ update(a_key).to(precision)
+            if fan_in_fan_out:
+                delta = delta.t().contiguous()
+            delta.mul_(layer_scale)
+            auto_tol = rtol is None and atol is None
+            if auto_tol and w.dtype in {torch.float16, torch.bfloat16}:
+                # Compute lazily only if a low-precision mismatch is actually hit.
+                def _recompute_delta(
+                    _a: str = a_key,
+                    _b: str = b_key,
+                    _s: float = layer_scale,
+                    _p: Any = precision,
+                ) -> Any:
+                    d = update(_b).to(_p) @ update(_a).to(_p)
+                    if fan_in_fan_out:
+                        d = d.t().contiguous()
+                    return d.mul_(_s)
+
+                raw_delta_factory = _recompute_delta
+            delta.add_(w.to(precision))
+            expected = delta.to(w.dtype)
+            del delta
+            base_for_diag = w
+            default_rtol, default_atol = dtype_default_tolerances(w.dtype)
+            tol = (
+                default_rtol if rtol is None else rtol,
+                default_atol if atol is None else atol,
+            )
+        else:
+            expected = w
+            tol = (0.0, 0.0)
+        if issue := _compare(
+            key,
+            expected,
+            output(key),
+            *tol,
+            base_weight=base_for_diag,
+            raw_delta_factory=raw_delta_factory,
+            allow_rounding_warning=auto_tol,
+        ):
+            issues.append(issue)
     return issues
