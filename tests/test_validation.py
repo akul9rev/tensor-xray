@@ -163,6 +163,60 @@ class Numerical(unittest.TestCase):
                 self.assertEqual(len(bad), 1)
                 self.assertIn("scale", bad[0].detail)
 
+    def test_small_representable_skipped_merge_caught(self):
+        for dtype, base_val, delta_val in [
+            (torch.float16, 1.0, 2.0 * torch.finfo(torch.float16).eps),
+            (torch.bfloat16, 1.0, 2.0 * torch.finfo(torch.bfloat16).eps),
+            (torch.float16, 0.0, 5e-5),
+            (torch.bfloat16, 0.0, 5e-4),
+        ]:
+            with self.subTest(dtype=dtype, base_val=base_val):
+                w = torch.full((4, 4), base_val, dtype=dtype)
+                a = torch.zeros(1, 4, dtype=dtype)
+                b = torch.zeros(4, 1, dtype=dtype)
+                a[0, 0] = 1.0
+                b[0, 0] = delta_val
+                expected = (w.float() + (b.float() @ a.float())).to(dtype)
+                self.assertFalse(torch.equal(expected, w))
+                skipped = _verify_values(
+                    {"w": w},
+                    {"w": ("a", "b")},
+                    {"w": w}.get,
+                    {"a": a, "b": b}.get,
+                    {"w": w}.get,
+                    1.0,
+                    None,
+                    None,
+                )
+                self.assertEqual(len(skipped), 1)
+                self.assertEqual(skipped[0].code, "values")
+                self.assertIn("identical to base", skipped[0].detail)
+                # Control: actually merged passes.
+                ok = _verify_values(
+                    {"w": w},
+                    {"w": ("a", "b")},
+                    {"w": w}.get,
+                    {"a": a, "b": b}.get,
+                    {"w": expected}.get,
+                    1.0,
+                    None,
+                    None,
+                )
+                self.assertEqual(ok, [])
+                # Control: zero-update adapter where expected == base passes.
+                zero_b = torch.zeros_like(b)
+                zero_ok = _verify_values(
+                    {"w": w},
+                    {"w": ("a", "b")},
+                    {"w": w}.get,
+                    {"a": a, "b": zero_b}.get,
+                    {"w": w}.get,
+                    1.0,
+                    None,
+                    None,
+                )
+                self.assertEqual(zero_ok, [])
+
     def test_optimizer_orphan_and_duplicate_and_storage_alias(self):
         m = torch.nn.Linear(2, 2, bias=False)
         ghost = torch.nn.Parameter(torch.zeros(2, 2))

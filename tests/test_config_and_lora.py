@@ -242,3 +242,87 @@ class ConfigAndDiagnostics(unittest.TestCase):
             lora_payload = json.loads(lora_out.getvalue())
             self.assertEqual(lora_payload["status"], "warnings")
             self.assertIn("transfer", lora_payload)
+
+    def test_corrupted_adapter_config_fails_loudly(self):
+        from urllib.error import HTTPError
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base = root / "base.safetensors"
+            adapter = root / "adapter_model.safetensors"
+            base.write_bytes(_pack_tensors({"proj.weight": ("F32", [4, 4])}))
+            adapter.write_bytes(
+                _pack_tensors(
+                    {
+                        "proj.lora_A.weight": ("F32", [2, 4]),
+                        "proj.lora_B.weight": ("F32", [4, 2]),
+                    }
+                )
+            )
+            (root / "adapter_config.json").write_text("{corrupt json", encoding="utf8")
+
+            with self.assertRaises(ValueError):
+                discover_adapter_config(adapter)
+
+            with redirect_stdout(io.StringIO()) as out:
+                code = main(["--json", "lora", str(base), str(adapter)])
+            self.assertEqual(code, 2)
+            self.assertEqual(json.loads(out.getvalue())["status"], "error")
+
+            with redirect_stdout(io.StringIO()) as out:
+                code = main(
+                    [
+                        "--json",
+                        "merge",
+                        str(base),
+                        str(adapter),
+                        str(base),
+                        "--scale",
+                        "1",
+                    ]
+                )
+            self.assertEqual(code, 2)
+            self.assertEqual(json.loads(out.getvalue())["status"], "error")
+
+        # Remote 404 -> None, remote 500 -> raises.
+        err_404 = HTTPError(
+            "https://example.org/adapter_config.json",
+            404,
+            "Not Found",
+            {},
+            io.BytesIO(),
+        )
+        with patch("tensor_xray.config.load_adapter_config", side_effect=err_404):
+            self.assertIsNone(
+                discover_adapter_config("https://example.org/adapter.safetensors")
+            )
+        err_500 = HTTPError(
+            "https://example.org/adapter_config.json",
+            500,
+            "Server Error",
+            {},
+            io.BytesIO(),
+        )
+        with (
+            patch("tensor_xray.config.load_adapter_config", side_effect=err_500),
+            self.assertRaises(HTTPError),
+        ):
+            discover_adapter_config("https://example.org/adapter.safetensors")
+
+    def test_invalid_cli_flags_emit_json_when_requested(self):
+        for argv in [
+            ["--json", "inspect", "abc", "--bad"],
+            ["inspect", "abc", "--bad", "--json"],
+            ["--json"],
+            ["merge", "a", "b", "c", "--scale", "notanumber", "--json"],
+        ]:
+            with (
+                self.subTest(argv=argv),
+                redirect_stdout(io.StringIO()) as out,
+                self.assertRaises(SystemExit) as ctx,
+            ):
+                main(argv)
+            self.assertEqual(ctx.exception.code, 2)
+            payload = json.loads(out.getvalue())
+            self.assertEqual(payload["status"], "error")
+            self.assertIn("error", payload)

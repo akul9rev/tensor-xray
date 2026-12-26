@@ -189,20 +189,31 @@ def load_adapter_config(source: str | Path) -> AdapterConfig:
 
 
 def discover_adapter_config(adapter_source: str | Path) -> AdapterConfig | None:
-    """Attempt to locate a sibling adapter_config.json; return None if absent."""
+    """Locate a sibling adapter_config.json. Return None only if absent; raise if invalid."""
     text = str(adapter_source)
-    try:
-        if is_hf_spec(text):
-            resolved = resolve_source(text)
-            candidate = urljoin(resolved, "adapter_config.json")
+    if is_hf_spec(text):
+        resolved = resolve_source(text)
+        candidate = urljoin(resolved, "adapter_config.json")
+        try:
             return load_adapter_config(candidate)
-        if is_url(text):
-            candidate = urljoin(text, "adapter_config.json")
+        except HTTPError as exc:
+            code = exc.code
+            exc.close()
+            if code in {404, 410}:
+                return None
+            raise
+    if is_url(text):
+        candidate = urljoin(text, "adapter_config.json")
+        try:
             return load_adapter_config(candidate)
-        path = Path(text)
-        cfg = (path if path.is_dir() else path.parent) / "adapter_config.json"
-        if not cfg.is_file():
-            return None
-        return load_adapter_config(cfg)
-    except (FileNotFoundError, HTTPError, ValueError, OSError):
+        except HTTPError as exc:
+            code = exc.code
+            exc.close()
+            if code in {404, 410}:
+                return None
+            raise
+    path = Path(text)
+    cfg = (path if path.is_dir() else path.parent) / "adapter_config.json"
+    if not cfg.exists():
         return None
+    return load_adapter_config(cfg)

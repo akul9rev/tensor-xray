@@ -24,6 +24,9 @@ All notable changes to Tensor X-Ray are documented in this file.
 - Rejected non-standard JSON constants (`NaN`, `Infinity`, `-Infinity`) in headers and indexes.
 - Replaced full `ascii()` quoting in Rich output with targeted control-character escaping.
 - Reduced per-layer merge memory via in-place accumulation and lazy rounding diagnostics.
+- Fixed false-negative pass on small representable BF16/FP16 skipped merges by detecting unchanged weights (`actual == base` while `expected != base`) before applying rounding tolerances.
+- Fixed `discover_adapter_config` silently ignoring present but corrupted `adapter_config.json` files (now returns `None` only when absent / HTTP 404/410).
+- Fixed invalid CLI flags / `argparse` errors emitting plain text instead of JSON when `--json` is specified.
 
 ## 0.1.0a3
 - Added tolerance/scale validation, interrupted-response CLI handling, `benchmark.py`, `MANIFEST.in`, and `release_check.py`.

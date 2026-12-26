@@ -6,9 +6,10 @@ import argparse
 import fnmatch
 import json
 import re
+import sys
 from dataclasses import asdict
 from http.client import HTTPException
-from typing import Any
+from typing import Any, NoReturn
 
 from . import (
     __version__,
@@ -201,7 +202,26 @@ def render(
     console.print(table)
 
 
-def _build_parser() -> argparse.ArgumentParser:
+def _wants_json(argv: list[str]) -> bool:
+    for token in argv:
+        if token == "--":
+            break
+        if token == "--json":
+            return True
+    return False
+
+
+class _TxrayParser(argparse.ArgumentParser):
+    _json_mode: bool = False
+
+    def error(self, message: str) -> NoReturn:
+        if self._json_mode:
+            print(json.dumps({"status": "error", "error": message}, ensure_ascii=True))
+            raise SystemExit(2)
+        super().error(message)
+
+
+def _build_parser(json_mode: bool = False) -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument(
         "--json",
@@ -209,19 +229,23 @@ def _build_parser() -> argparse.ArgumentParser:
         default=argparse.SUPPRESS,
         help="Emit machine-readable JSON output",
     )
-    parser = argparse.ArgumentParser(
+    parser = _TxrayParser(
         prog="txray",
         description="Inspect Safetensors headers, check LoRA compatibility, and verify merges.",
         parents=[common],
     )
+    parser._json_mode = json_mode
     parser.add_argument("--version", action="version", version=f"txray {__version__}")
-    commands = parser.add_subparsers(dest="cmd", required=True)
+    commands = parser.add_subparsers(
+        dest="cmd", required=True, parser_class=_TxrayParser
+    )
 
     p_inspect = commands.add_parser(
         "inspect",
         parents=[common],
         help="Read Safetensors headers from a file, directory, index, URL, or hf:org/repo",
     )
+    p_inspect._json_mode = json_mode
     p_inspect.add_argument("file")
     p_inspect.add_argument("--summary", action="store_true", help="Show summary only")
     p_inspect.add_argument("--all", action="store_true", help="List every tensor")
@@ -234,6 +258,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_diff = commands.add_parser(
         "diff", parents=[common], help="Compare tensor names, shapes, and dtypes"
     )
+    p_diff._json_mode = json_mode
     p_diff.add_argument("before")
     p_diff.add_argument("after")
     p_diff.add_argument("--workers", type=int, default=4, help="Remote shard workers")
@@ -243,6 +268,7 @@ def _build_parser() -> argparse.ArgumentParser:
         parents=[common],
         help="Check linear LoRA compatibility (auto-reads adapter_config.json if present)",
     )
+    p_lora._json_mode = json_mode
     p_lora.add_argument("base")
     p_lora.add_argument("adapter")
     p_lora.add_argument(
@@ -257,6 +283,7 @@ def _build_parser() -> argparse.ArgumentParser:
         parents=[common],
         help="Verify merged values in local single-file or sharded checkpoints",
     )
+    p_merge._json_mode = json_mode
     p_merge.add_argument("base")
     p_merge.add_argument("adapter")
     p_merge.add_argument("merged")
@@ -276,9 +303,11 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = _build_parser()
-    args = parser.parse_args(argv)
-    machine = bool(getattr(args, "json", False))
+    raw_argv = sys.argv[1:] if argv is None else argv
+    json_mode = _wants_json(raw_argv)
+    parser = _build_parser(json_mode=json_mode)
+    args = parser.parse_args(raw_argv)
+    machine = bool(getattr(args, "json", False)) or json_mode
     try:
         if args.cmd == "inspect":
             header = inspect(args.file, max_workers=args.workers)

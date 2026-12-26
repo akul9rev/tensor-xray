@@ -160,6 +160,20 @@ def _compare(
         or not torch.isfinite(expected).all().item()
     ):
         return Finding("nonfinite", name, "Found NaN or infinity")
+    if base_weight is not None:
+        base_dev = base_weight.detach().to(actual.device)
+        if not torch.equal(expected, base_dev) and torch.equal(
+            actual.detach(), base_dev
+        ):
+            metrics = _compute_diff_metrics(
+                expected, actual.detach(), rtol, atol, base_weight=base_dev
+            )
+            return Finding(
+                "values",
+                name,
+                f"Weight is identical to base despite representable update ({_format_metrics(metrics)})",
+                metrics=metrics,
+            )
     equal = (
         torch.allclose(actual.detach(), expected, rtol=rtol, atol=atol)
         if (rtol or atol) and (expected.is_floating_point() or expected.is_complex())
