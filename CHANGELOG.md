@@ -27,6 +27,8 @@ All notable changes to Tensor X-Ray are documented in this file.
 - Fixed false-negative pass on small representable BF16/FP16 skipped merges by detecting unchanged weights (`actual == base` while `expected != base`) before applying rounding tolerances.
 - Fixed `discover_adapter_config` silently ignoring present but corrupted `adapter_config.json` files (now returns `None` only when absent / HTTP 404/410).
 - Fixed invalid CLI flags / `argparse` errors emitting plain text instead of JSON when `--json` is specified.
+- Distinguished borderline ~1 ULP native BF16/FP16 rounding loss (`rounding` warning) from genuine skipped merges (`values` error).
+- Added strict type validation for `adapter_config.json` fields (e.g., rejecting `"use_rslora": "false"`).
 
 ## 0.1.0a3
 - Added tolerance/scale validation, interrupted-response CLI handling, `benchmark.py`, `MANIFEST.in`, and `release_check.py`.

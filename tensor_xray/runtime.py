@@ -133,6 +133,32 @@ def _is_native_rounding(
     return bool((abs_diff <= bound).all().item())
 
 
+def _is_vanished_to_rounding(
+    expected: Any,
+    base_weight: Any,
+    raw_delta_scaled: Any,
+) -> bool:
+    """Return True if an update erased in actual==base is within ~1 ULP rounding."""
+    import torch
+
+    if expected.dtype not in {torch.float16, torch.bfloat16}:
+        return False
+    eps = torch.finfo(expected.dtype).eps
+    subnormal_step = float(
+        torch.nextafter(
+            torch.tensor(0.0, dtype=expected.dtype),
+            torch.tensor(1.0, dtype=expected.dtype),
+        ).item()
+    )
+    exp_f = expected.to(torch.float32)
+    base_f = base_weight.to(torch.float32)
+    abs_diff = (exp_f - base_f).abs()
+    one_ulp = (base_f.abs() + raw_delta_scaled.abs()) * eps + subnormal_step
+    return bool((abs_diff <= one_ulp).all().item()) and bool(
+        (raw_delta_scaled.abs() <= one_ulp).all().item()
+    )
+
+
 def _compare(
     name: str,
     expected: Any,
@@ -168,6 +194,22 @@ def _compare(
             metrics = _compute_diff_metrics(
                 expected, actual.detach(), rtol, atol, base_weight=base_dev
             )
+            if (
+                allow_rounding_warning
+                and raw_delta_factory is not None
+                and _is_vanished_to_rounding(
+                    expected,
+                    base_dev,
+                    raw_delta_factory().to(actual.device),
+                )
+            ):
+                return Finding(
+                    "rounding",
+                    name,
+                    f"Weight equals base; small update is within native {expected.dtype} rounding bound ({_format_metrics(metrics)})",
+                    severity="warning",
+                    metrics=metrics,
+                )
             return Finding(
                 "values",
                 name,

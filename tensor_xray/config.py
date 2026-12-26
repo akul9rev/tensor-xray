@@ -84,70 +84,115 @@ class AdapterConfig:
         return module == target or module.endswith("." + target)
 
 
+def _opt_bool(data: dict[str, Any], key: str) -> bool:
+    if key not in data or data[key] is None:
+        return False
+    value = data[key]
+    if not isinstance(value, bool):
+        raise ValueError(f"adapter_config.json field {key!r} must be a boolean")  # noqa: TRY004 - malformed config data
+    return value
+
+
+def _opt_str(data: dict[str, Any], key: str, default: str | None = None) -> str | None:
+    if key not in data or data[key] is None:
+        return default
+    value = data[key]
+    if not isinstance(value, str):
+        raise ValueError(f"adapter_config.json field {key!r} must be a string")  # noqa: TRY004 - malformed config data
+    return value
+
+
+def _opt_pos_int(data: dict[str, Any], key: str) -> int | None:
+    if key not in data or data[key] is None:
+        return None
+    value = data[key]
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        raise ValueError(
+            f"adapter_config.json field {key!r} must be a positive integer"
+        )
+    return int(value)
+
+
+def _opt_pos_float(data: dict[str, Any], key: str) -> float | None:
+    if key not in data or data[key] is None:
+        return None
+    value = data[key]
+    if (
+        not isinstance(value, (int, float))
+        or isinstance(value, bool)
+        or not math.isfinite(value)
+        or value <= 0
+    ):
+        raise ValueError(
+            f"adapter_config.json field {key!r} must be a finite positive number"
+        )
+    return float(value)
+
+
 def _parse_config_dict(data: Any) -> AdapterConfig:
     if not isinstance(data, dict):
         raise ValueError("adapter_config.json must be a JSON object")  # noqa: TRY004 - malformed config data
     raw_targets = data.get("target_modules")
     targets: tuple[str, ...] | str | None
-    if isinstance(raw_targets, list) and all(isinstance(x, str) for x in raw_targets):
+    if raw_targets is None:
+        targets = None
+    elif isinstance(raw_targets, list) and all(isinstance(x, str) for x in raw_targets):
         targets = tuple(raw_targets)
     elif isinstance(raw_targets, str):
         targets = raw_targets
     else:
-        targets = None
+        raise ValueError(
+            "adapter_config.json field 'target_modules' must be a string or list of strings"
+        )
     raw_save = data.get("modules_to_save")
-    modules_to_save = (
-        tuple(x for x in raw_save if isinstance(x, str))
-        if isinstance(raw_save, list)
-        else ()
-    )
-    raw_r = data.get("r")
-    r = (
-        int(raw_r)
-        if isinstance(raw_r, int) and not isinstance(raw_r, bool) and raw_r > 0
-        else None
-    )
-    raw_alpha = data.get("lora_alpha")
-    lora_alpha = (
-        float(raw_alpha)
-        if isinstance(raw_alpha, (int, float))
-        and not isinstance(raw_alpha, bool)
-        and math.isfinite(raw_alpha)
-        and raw_alpha > 0
-        else None
-    )
-    rank_pattern = (
-        {
-            str(k): int(v)
-            for k, v in (data.get("rank_pattern") or {}).items()
-            if isinstance(v, int) and not isinstance(v, bool) and v > 0
-        }
-        if isinstance(data.get("rank_pattern"), dict)
-        else {}
-    )
-    alpha_pattern = (
-        {
-            str(k): float(v)
-            for k, v in (data.get("alpha_pattern") or {}).items()
-            if isinstance(v, (int, float))
-            and not isinstance(v, bool)
-            and math.isfinite(v)
-            and v > 0
-        }
-        if isinstance(data.get("alpha_pattern"), dict)
-        else {}
-    )
-    base_name = data.get("base_model_name_or_path")
-    peft_type = data.get("peft_type")
+    if raw_save is None:
+        modules_to_save: tuple[str, ...] = ()
+    elif isinstance(raw_save, list) and all(isinstance(x, str) for x in raw_save):
+        modules_to_save = tuple(raw_save)
+    else:
+        raise ValueError(
+            "adapter_config.json field 'modules_to_save' must be a list of strings"
+        )
+    raw_rank_pattern = data.get("rank_pattern")
+    rank_pattern: dict[str, int] = {}
+    if raw_rank_pattern is not None:
+        if not isinstance(raw_rank_pattern, dict):
+            raise ValueError(
+                "adapter_config.json field 'rank_pattern' must be a JSON object"
+            )
+        for k, v in raw_rank_pattern.items():
+            if not isinstance(v, int) or isinstance(v, bool) or v <= 0:
+                raise ValueError(
+                    f"adapter_config.json rank_pattern[{k!r}] must be a positive integer"
+                )
+            rank_pattern[str(k)] = int(v)
+    raw_alpha_pattern = data.get("alpha_pattern")
+    alpha_pattern: dict[str, float] = {}
+    if raw_alpha_pattern is not None:
+        if not isinstance(raw_alpha_pattern, dict):
+            raise ValueError(
+                "adapter_config.json field 'alpha_pattern' must be a JSON object"
+            )
+        for k, v in raw_alpha_pattern.items():
+            if (
+                not isinstance(v, (int, float))
+                or isinstance(v, bool)
+                or not math.isfinite(v)
+                or v <= 0
+            ):
+                raise ValueError(
+                    f"adapter_config.json alpha_pattern[{k!r}] must be a finite positive number"
+                )
+            alpha_pattern[str(k)] = float(v)
     return AdapterConfig(
-        peft_type=peft_type if isinstance(peft_type, str) else None,
-        base_model_name_or_path=base_name if isinstance(base_name, str) else None,
-        r=r,
-        lora_alpha=lora_alpha,
-        use_rslora=bool(data.get("use_rslora", False)),
-        use_dora=bool(data.get("use_dora", False)),
-        fan_in_fan_out=bool(data.get("fan_in_fan_out", False)),
-        bias=str(data.get("bias", "none")),
+        peft_type=_opt_str(data, "peft_type"),
+        base_model_name_or_path=_opt_str(data, "base_model_name_or_path"),
+        r=_opt_pos_int(data, "r"),
+        lora_alpha=_opt_pos_float(data, "lora_alpha"),
+        use_rslora=_opt_bool(data, "use_rslora"),
+        use_dora=_opt_bool(data, "use_dora"),
+        fan_in_fan_out=_opt_bool(data, "fan_in_fan_out"),
+        bias=_opt_str(data, "bias", default="none") or "none",
         target_modules=targets,
         modules_to_save=modules_to_save,
         rank_pattern=rank_pattern,

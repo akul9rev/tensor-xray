@@ -326,3 +326,23 @@ class ConfigAndDiagnostics(unittest.TestCase):
             payload = json.loads(out.getvalue())
             self.assertEqual(payload["status"], "error")
             self.assertIn("error", payload)
+
+    def test_invalid_adapter_config_field_types_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "adapter_config.json"
+            for bad in [
+                {"r": 4, "lora_alpha": 8, "use_rslora": "false"},
+                {"r": 4, "lora_alpha": 8, "use_dora": "true"},
+                {"r": 4, "lora_alpha": 8, "fan_in_fan_out": 1},
+                {"r": True, "lora_alpha": 8},
+                {"r": 0, "lora_alpha": 8},
+                {"r": 4, "lora_alpha": "8"},
+                {"r": 4, "lora_alpha": 8, "target_modules": 123},
+                {"r": 4, "lora_alpha": 8, "modules_to_save": "lm_head"},
+                {"r": 4, "lora_alpha": 8, "rank_pattern": {"q": True}},
+                {"r": 4, "lora_alpha": 8, "alpha_pattern": {"q": -1}},
+                {"r": 4, "lora_alpha": 8, "peft_type": 42},
+            ]:
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    cfg.write_text(json.dumps(bad), encoding="utf8")
+                    load_adapter_config(cfg)

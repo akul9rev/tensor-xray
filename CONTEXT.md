@@ -162,3 +162,9 @@ Append the dated record before each handoff. Include failed experiments and corr
 - Changed `config.discover_adapter_config` to distinguish absent configs (`None` on missing local file or HTTP 404/410) from present/invalid configs (propagate JSON/schema errors and non-404 HTTP errors in `lora` and `merge`, even when `--scale` is explicit).
 - Added `_TxrayParser` so `argparse` errors (unknown flags, missing args, invalid numeric types) emit valid JSON `{"status": "error", "error": ...}` with exit code 2 whenever `--json` is passed before `--`.
 - Added regression tests covering all three findings (`tests/test_validation.py`, `tests/test_config_and_lora.py`).
+
+## 2026-12-26 / 17 / Final tester edge cases (borderline rounding loss, strict config types)
+
+- Distinguished genuine skipped merges from borderline sub-/single-ULP native BF16/FP16 rounding loss (`_is_vanished_to_rounding`): when `actual == base` and `expected != base` under auto tolerances, updates within `~1 ULP` emit a `rounding` warning (`severity="warning"`) instead of a hard `values` error. Larger skipped updates (e.g., `2 * eps` on `1.0`, or `5e-4` on `0.0`) and explicit strict tolerances (`rtol=0, atol=0`) still hard-fail.
+- Added strict type validation for all `adapter_config.json` fields (`_opt_bool`, `_opt_str`, `_opt_pos_int`, `_opt_pos_float`, `target_modules`, `modules_to_save`, `rank_pattern`, `alpha_pattern`), rejecting values like `"use_rslora": "false"`. Unknown extra keys remain ignored for forward compatibility.
+- Added regression tests covering both edge cases.

@@ -217,6 +217,45 @@ class Numerical(unittest.TestCase):
                 )
                 self.assertEqual(zero_ok, [])
 
+    def test_borderline_native_rounding_warns_not_errors(self):
+        for dtype in [torch.float16, torch.bfloat16]:
+            with self.subTest(dtype=dtype):
+                eps = torch.finfo(dtype).eps
+                w = torch.ones(4, 4, dtype=dtype)
+                a = torch.zeros(1, 4, dtype=dtype)
+                b = torch.zeros(4, 1, dtype=dtype)
+                a[0, 0] = 1.0
+                # 0.6 * eps: FP32 rounds 1.0 + 0.6*eps -> 1.0 + eps, native can round back to 1.0.
+                b[0, 0] = 0.6 * eps
+                expected = (w.float() + (b.float() @ a.float())).to(dtype)
+                self.assertFalse(torch.equal(expected, w))
+                issues = _verify_values(
+                    {"w": w},
+                    {"w": ("a", "b")},
+                    {"w": w}.get,
+                    {"a": a, "b": b}.get,
+                    {"w": w}.get,
+                    1.0,
+                    None,
+                    None,
+                )
+                self.assertEqual(len(issues), 1)
+                self.assertEqual(issues[0].code, "rounding")
+                self.assertEqual(issues[0].severity, "warning")
+                # With explicit strict zero tolerance, must still hard-fail.
+                strict_issues = _verify_values(
+                    {"w": w},
+                    {"w": ("a", "b")},
+                    {"w": w}.get,
+                    {"a": a, "b": b}.get,
+                    {"w": w}.get,
+                    1.0,
+                    0.0,
+                    0.0,
+                )
+                self.assertEqual(len(strict_issues), 1)
+                self.assertEqual(strict_issues[0].severity, "error")
+
     def test_optimizer_orphan_and_duplicate_and_storage_alias(self):
         m = torch.nn.Linear(2, 2, bias=False)
         ghost = torch.nn.Parameter(torch.zeros(2, 2))
