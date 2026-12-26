@@ -42,7 +42,11 @@ def main():
     parser = argparse.ArgumentParser(prog="txray")
     commands = parser.add_subparsers(dest="cmd", required=True)
     for name, args, help_text in [
-        ("inspect", ["file"], "Read the header of one local file or HTTP(S) URL"),
+        (
+            "inspect",
+            ["file"],
+            "Read Safetensors headers from a file or index (local or HTTP/S)",
+        ),
         ("diff", ["before", "after"], "Compare names, shapes and dtypes"),
         ("lora", ["base", "adapter"], "Check linear LoRA shapes only"),
         ("merge", ["base", "adapter", "merged"], "Verify merged values in local files"),

@@ -6,6 +6,7 @@ import re
 import struct
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 LIMIT = 16 * 1024 * 1024
@@ -82,8 +83,23 @@ def _natural(x):
     return type(x) is int and 0 <= x < 2**64
 
 
+def is_index(path):
+    if path.startswith(("https://", "http://")):
+        path = urlsplit(path).path
+    return path.endswith(".safetensors.index.json")
+
+
 def inspect(source):
+    """Inspect one file or an index. Index byte totals include the manifest."""
     path = str(source)
+    if is_index(path):
+        from .index import inspect_index
+
+        return inspect_index(path, path.startswith(("https://", "http://")))
+    return _inspect_file(path)
+
+
+def _inspect_file(path):
     if path.startswith(("https://", "http://")):
         prefix, total, tag = _range(path, 0, 7)
         n = _length(prefix)

@@ -1,5 +1,6 @@
 """Create tiny synthetic files and demonstrate a silent reload conflict."""
 
+import json
 from pathlib import Path
 
 import torch
@@ -21,6 +22,18 @@ def demo(folder):
     save_file({"proj.lora_A.weight": a, "proj.lora_B.weight": b}, str(adapter))
     save_file({"proj.weight": w + b @ a}, str(good))
     save_file({"proj.weight": w}, str(bad))
+    # Split the same adapter across two files to exercise index resolution.
+    parts = {
+        "proj.lora_A.weight": ("a.safetensors", a),
+        "proj.lora_B.weight": ("b.safetensors", b),
+    }
+    mapping = {}
+    for key, (filename, tensor) in parts.items():
+        save_file({key: tensor}, str(root / filename))
+        mapping[key] = filename
+    index = root / "adapter.safetensors.index.json"
+    index.write_text(json.dumps({"weight_map": mapping}), encoding="utf8")
+    print("Sharded adapter issues", check_lora(inspect(base), inspect(index)))
     print("Shape issues", check_lora(inspect(base), inspect(adapter)))
     print("Correct merge", verify_merge(base, adapter, good, scale=1))
     print("Skipped merge", verify_merge(base, adapter, bad, scale=1))

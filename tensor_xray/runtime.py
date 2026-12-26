@@ -3,7 +3,7 @@
 import math
 
 from .checks import Finding, _plan, diff
-from .header import inspect
+from .header import inspect, is_index
 
 
 def _compare(name, expected, actual, rtol, atol):
@@ -69,10 +69,10 @@ def verify_merge(base, adapter, merged, *, scale, rtol=1e-5, atol=1e-6):
     from safetensors import SafetensorError
 
     if any(
-        str(path).startswith(("http://", "https://"))
+        is_index(str(path)) or str(path).startswith(("http://", "https://"))
         for path in (base, adapter, merged)
     ):
-        raise ValueError("Merge verification needs three local files")
+        raise ValueError("Merge verification needs three local single files")
     try:
         return _verify_files(base, adapter, merged, scale, rtol, atol)
     except SafetensorError as exc:

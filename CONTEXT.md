@@ -19,6 +19,8 @@ Connect two checks through a shared tensor description. Read only the Safetensor
 
 ## Scope and decisions
 
+Current scope (0.1.0a2) extends item 1 to indexed Safetensors for metadata operations. Numerical verification still uses individual files. See entries 09 and 10.
+
 1. Start with one Safetensors file per source and standard linear LoRA A/B pairs. A single well-tested path gives clearer evidence than partial support across unrelated formats.
 2. Keep inspection independent of PyTorch. Use an optional local verification layer for numerical claims. A header cannot establish the contents of a weight, prove the base revision or guarantee a successful merge.
 3. Keep CLI output readable in terminals and parseable in CI. No model execution or pickle deserialization during inspection.
@@ -89,7 +91,7 @@ These are snapshots on mutable branches. Measurements cover successful response 
 
 | Work area | Starting point | Acceptance test |
 | --- | --- | --- |
-| Shard support | Add a new index reader around header.inspect | Two local shards match a single-file reference. Missing and duplicate names fail. Reject unsafe shard paths. |
+| Shard follow-up | Exercise a pinned public checkpoint over HTTP | Confirm range behavior, byte counts and one negative case against a real server. |
 | Adapter coverage | Extend checks._plan using explicit config | Real small PEFT export and negative control. Preserve rejection of unsupported formats. |
 | Training correctness | Extend runtime verification with a saved name manifest | Swap two equal-shaped parameters, detect momentum reassignment, and pass unchanged order. |
 | Benchmarks | Add a reproducible benchmark script | Pin revisions. Report bytes, requests, median elapsed time and peak process memory separately. |
@@ -98,3 +100,18 @@ These are snapshots on mutable branches. Measurements cover successful response 
 ## Maintenance rule
 
 Append the dated record before each handoff. Include failed experiments and corrections. Update current scope when it changes. Keep credentials, private paths, real user data and model files out of examples.
+
+### 2026-12-26 / 09 / Continue the original alpha
+
+- Codex, feature/sharded-inspection. Goal: inspect a split checkpoint with the existing metadata API and no torch dependency. In a1, passing a JSON index to inspect treated the JSON as an eight-byte binary length and failed.
+- The original project directory was read-only here. A normal local clone failed to start Git's shell. Restored the original commit a863e2d in a separate working copy from local Git objects. Compared all 15 tracked files against the original checkout, identical after newline normalization. No model data, private configuration or environment copied.
+- Keep single-file inspection as the source of truth for each shard. Verify each name against its assigned file before combining results. Keep numerical merge verification limited to single files.
+
+### 2026-12-26 / 10 / Indexed Safetensors, 0.1.0a2
+
+- Added tensor_xray/index.py and routed .safetensors.index.json through header.inspect. The existing Header, diff and LoRA APIs remain unchanged. Group weight_map by sibling filename, validate names before accessing shards, reject local path escapes and compare each referenced header with its assigned keys. Both byte totals include the index once. Cap the index and each header separately at 16 MiB, with up to 256 shards. Use trusted sources. A mutable remote snapshot can still change between shards.
+- Updated CLI help, runtime merge guard, package version, README and examples/demo.py. Added tests/test_index.py. Before this change, index JSON produced a binary length error. The same inspect command now reports two demo tensors and reads 270 of 294 bytes including the index. These tiny fixtures test correctness only.
+- Windows, Python 3.13, original CPU environment. python -m unittest discover -s tests -v ran 18 methods. 17 passed including all eight new tests. The existing test_header.Reader.test_http errored on the loopback connection with WinError 10013, also observed on a1. Kept this test enabled. The simulated remote test checked one index GET and four exact ranges with If-Match. Real HTTP and hosted CI remain unverified here.
+- ruff check . and ruff format --check . passed. Ran python -m examples.demo with a fresh output path. Both adapter layouts and correct merge passed. A skipped merge and a shared-weight overwrite produced the expected values findings. The CLI diff of flat and split adapters was clean.
+- Built with python -m pip wheel --no-deps --no-build-isolation --no-index . -w dist. Installed the wheel into an isolated target with --no-index --no-deps. From outside the checkout, Python -S with that target on PYTHONPATH imported the installed package and returned status ok for inspect and lora on the split fixture.
+- Next: verify a pinned sharded checkpoint online, then test a real PEFT export and a deliberately mismatched control. Keep GGUF exploratory. No publication or license approval.
