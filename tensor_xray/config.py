@@ -148,6 +148,9 @@ class AdapterConfig:
     fan_in_fan_out: bool = False
     bias: str = "none"
     target_modules: tuple[str, ...] | str | None = None
+    exclude_modules: tuple[str, ...] | str | None = None
+    layers_to_transform: tuple[int, ...] | int | None = None
+    layers_pattern: tuple[str, ...] | str | None = None
     modules_to_save: tuple[str, ...] = ()
     rank_pattern: dict[str, int] = field(default_factory=dict)
     alpha_pattern: dict[str, float] = field(default_factory=dict)
@@ -233,6 +236,58 @@ class AdapterConfig:
             return True
         return module == target or module.endswith("." + target)
 
+    def _matches_module_spec(
+        self, spec: tuple[str, ...] | str | None, module: str
+    ) -> bool:
+        if spec is None:
+            return False
+        clean = module.removeprefix("base_model.model.")
+        if isinstance(spec, tuple):
+            return any(self.matches_target(item, clean) for item in spec if item)
+        if not spec or spec == "all-linear":
+            return False
+        if not _is_safe_regex(spec) or len(clean) > _MAX_MODULE_REGEX_LEN:
+            return False
+        try:
+            return re.fullmatch(spec, clean) is not None
+        except re.error:
+            return False
+
+    def _layer_selected(self, module: str) -> bool:
+        if self.layers_to_transform is None:
+            return True
+        selected = (
+            {self.layers_to_transform}
+            if isinstance(self.layers_to_transform, int)
+            else set(self.layers_to_transform)
+        )
+        clean = module.removeprefix("base_model.model.")
+        patterns = (
+            self.layers_pattern
+            if isinstance(self.layers_pattern, tuple)
+            else (self.layers_pattern,)
+            if isinstance(self.layers_pattern, str) and self.layers_pattern
+            else ("layers", "layer", "h", "blocks", "block")
+        )
+        for pat in patterns:
+            if not pat:
+                continue
+            m = re.search(rf"(?:^|\.){re.escape(pat)}\.(\d+)(?:\.|$)", clean)
+            if m is not None:
+                return int(m[1]) in selected
+        # Cannot determine layer index when layers_to_transform is set; avoid guessing.
+        return False
+
+    def expects_lora_module(self, module: str) -> bool:
+        """Return True when concrete target_modules/layers/exclude settings expect LoRA on module."""
+        if not self.target_modules or self.target_modules == "all-linear":
+            return False
+        if not self._matches_module_spec(self.target_modules, module):
+            return False
+        if self._matches_module_spec(self.exclude_modules, module):
+            return False
+        return self._layer_selected(module)
+
 
 def _opt_bool(data: dict[str, Any], key: str) -> bool:
     if key not in data or data[key] is None:
@@ -279,25 +334,45 @@ def _opt_pos_float(data: dict[str, Any], key: str) -> float | None:
     return float(value)
 
 
+def _opt_str_or_list(data: dict[str, Any], key: str) -> tuple[str, ...] | str | None:
+    raw = data.get(key)
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        return raw
+    if isinstance(raw, list) and all(isinstance(x, str) for x in raw):
+        if len(raw) > _MAX_TARGET_MODULES:
+            raise ValueError(
+                f"adapter_config.json field {key!r} exceeds {_MAX_TARGET_MODULES} entries"
+            )
+        return tuple(raw)
+    raise ValueError(
+        f"adapter_config.json field {key!r} must be a string or list of strings"
+    )
+
+
+def _opt_int_or_list(data: dict[str, Any], key: str) -> tuple[int, ...] | int | None:
+    raw = data.get(key)
+    if raw is None:
+        return None
+    if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0:
+        return int(raw)
+    if isinstance(raw, list) and all(
+        isinstance(x, int) and not isinstance(x, bool) and x >= 0 for x in raw
+    ):
+        return tuple(int(x) for x in raw)
+    raise ValueError(
+        f"adapter_config.json field {key!r} must be a non-negative integer or list of integers"
+    )
+
+
 def _parse_config_dict(data: Any) -> AdapterConfig:
     if not isinstance(data, dict):
         raise ValueError("adapter_config.json must be a JSON object")  # noqa: TRY004 - malformed config data
-    raw_targets = data.get("target_modules")
-    targets: tuple[str, ...] | str | None
-    if raw_targets is None:
-        targets = None
-    elif isinstance(raw_targets, list) and all(isinstance(x, str) for x in raw_targets):
-        if len(raw_targets) > _MAX_TARGET_MODULES:
-            raise ValueError(
-                f"adapter_config.json field 'target_modules' exceeds {_MAX_TARGET_MODULES} entries"
-            )
-        targets = tuple(raw_targets)
-    elif isinstance(raw_targets, str):
-        targets = raw_targets
-    else:
-        raise ValueError(
-            "adapter_config.json field 'target_modules' must be a string or list of strings"
-        )
+    targets = _opt_str_or_list(data, "target_modules")
+    exclude_modules = _opt_str_or_list(data, "exclude_modules")
+    layers_to_transform = _opt_int_or_list(data, "layers_to_transform")
+    layers_pattern = _opt_str_or_list(data, "layers_pattern")
     raw_save = data.get("modules_to_save")
     if raw_save is None:
         modules_to_save: tuple[str, ...] = ()
@@ -363,6 +438,9 @@ def _parse_config_dict(data: Any) -> AdapterConfig:
         fan_in_fan_out=_opt_bool(data, "fan_in_fan_out"),
         bias=bias_val,
         target_modules=targets,
+        exclude_modules=exclude_modules,
+        layers_to_transform=layers_to_transform,
+        layers_pattern=layers_pattern,
         modules_to_save=modules_to_save,
         rank_pattern=rank_pattern,
         alpha_pattern=alpha_pattern,

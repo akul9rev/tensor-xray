@@ -267,8 +267,20 @@ def _plan_merge(
                 )
             )
 
-    if not pairs and not copy_plan:
-        issues.append(Finding("no_pairs", "adapter", "No standard LoRA matrices found"))
+    expects_lora = config is not None and (
+        bool(config.target_modules)
+        or (config.peft_type or "").upper() == "LORA"
+        or config.r is not None
+    )
+    if not pairs and (not copy_plan or expects_lora):
+        issues.append(
+            Finding(
+                "no_pairs",
+                "adapter",
+                "No standard LoRA A/B matrices found in adapter"
+                + (" despite LoRA configuration" if expects_lora else ""),
+            )
+        )
 
     for module, pair in pairs.items():
         if len(pair) != 2:
@@ -372,6 +384,33 @@ def _plan_merge(
                         "missing_target_module",
                         target,
                         f"target_modules entry {target!r} matched zero saved LoRA pairs (possible silent PEFT skip)",
+                        severity="warning",
+                    )
+                )
+
+    # Check per-layer target coverage when concrete target_modules/layers/exclude are known.
+    if (
+        config is not None
+        and pairs
+        and config.target_modules
+        and config.target_modules != "all-linear"
+    ):
+        for key, info in sorted(base.tensors.items()):
+            if not key.endswith(".weight") or info.dtype not in _FLOATING:
+                continue
+            if len(info.shape) != 2 or min(info.shape) == 0:
+                continue
+            if key in plan or key in copy_plan:
+                continue
+            module_name = key.removesuffix(".weight")
+            if any(_matches_saved_module(key, m) for m in config.modules_to_save if m):
+                continue
+            if config.expects_lora_module(module_name):
+                issues.append(
+                    Finding(
+                        "missing_target_layer",
+                        key,
+                        "Layer matches adapter_config.json target_modules but has no saved LoRA A/B pair (set layers_to_transform/exclude_modules if intentional)",
                         severity="warning",
                     )
                 )

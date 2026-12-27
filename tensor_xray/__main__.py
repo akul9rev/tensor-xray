@@ -219,6 +219,8 @@ def render(
         console.print("No issues found.")
         return
     table = Table("Severity", "Code", "Tensor", "Detail")
+    table.columns[0].no_wrap = True
+    table.columns[1].no_wrap = True
     for entry in findings:
         sev = str(entry.get("severity", "error"))
         table.add_row(

@@ -264,3 +264,10 @@ Append the dated record before each handoff. Include failed experiments and corr
 - Added `header._redact_url()` stripping query/fragment/userinfo from `header.py` and `config.py` error messages (prevents leaking signed URL tokens).
 - Explicitly rejected control characters in HTTP redirect `Location` headers with `ValueError`, and capped remote `ThreadPoolExecutor` workers at `32` in `index.inspect_index()`.
 - Added regression tests in `tests/test_security.py` and `integration/test_peft.py`.
+
+## 2026-12-28 / 31 / Consolidated release-hardening pass (missing LoRA pairs, per-layer coverage, lazy modules)
+
+- Fixed `checks._plan_merge()` so absent LoRA A/B matrices emit `no_pairs` error whenever LoRA configuration (`target_modules`/`peft_type="LORA"`/`r`) is declared, even if `modules_to_save` or trained biases remain.
+- Added `exclude_modules`, `layers_to_transform`, and `layers_pattern` support in `config.py` + `AdapterConfig.expects_lora_module()` and per-layer `missing_target_layer` warnings in `checks._plan_merge()` (respecting intentional partial layer selections and avoiding false positives on `"all-linear"`).
+- Guarded `runtime._compare()` with `torch.nn.parameter.is_lazy()` before `.shape` access to handle `LazyLinear`, `LazyBatchNorm1d`, and uninitialized checkpoint parameters cleanly (`uninitialized` finding).
+- Added regression tests covering missing all LoRA pairs, missing individual layers (list + regex), intentional `layers_to_transform`/`exclude_modules`, JSON + text CLI default/`--strict` exit codes, and lazy PyTorch modules.

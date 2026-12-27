@@ -311,6 +311,22 @@ def _compare(
             f"Non-tensor state entry ({type(actual).__name__}) is not supported for numerical verification",
             severity="warning",
         )
+    lazy_fn = getattr(getattr(torch.nn, "parameter", None), "is_lazy", None)
+    exp_lazy = bool(lazy_fn(expected)) if callable(lazy_fn) else False
+    act_lazy = bool(lazy_fn(actual)) if callable(lazy_fn) else False
+    if exp_lazy or act_lazy:
+        if exp_lazy != act_lazy:
+            return Finding(
+                "uninitialized",
+                name,
+                "Uninitialized lazy parameter/buffer cannot be compared against a materialized tensor",
+            )
+        return Finding(
+            "uninitialized",
+            name,
+            "Uninitialized lazy parameter/buffer has no shape or values yet",
+            severity="warning",
+        )
     if expected.is_nested or actual.is_nested:
         if expected.is_nested != actual.is_nested:
             return Finding(

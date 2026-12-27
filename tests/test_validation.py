@@ -724,6 +724,31 @@ class Numerical(unittest.TestCase):
                 [("unsupported_layout", "warning")],
             )
 
+        # 6. Uninitialized LazyLinear / LazyBatchNorm1d / checkpoint parameter must not crash.
+        ll = torch.nn.LazyLinear(4)
+        issues_ll = verify_load(
+            ll, {"weight": torch.ones(4, 2), "bias": torch.zeros(4)}
+        )
+        self.assertEqual(
+            {(i.code, i.tensor, i.severity) for i in issues_ll},
+            {
+                ("uninitialized", "weight", "error"),
+                ("uninitialized", "bias", "error"),
+            },
+        )
+        # Uninitialized on BOTH sides returns warning.
+        ll2 = torch.nn.LazyLinear(4)
+        both_lazy = verify_load(ll, ll2.state_dict())
+        self.assertEqual(
+            {(i.code, i.severity) for i in both_lazy},
+            {("uninitialized", "warning")},
+        )
+        lbn = torch.nn.LazyBatchNorm1d()
+        issues_lbn = verify_load(lbn, lbn.state_dict())
+        self.assertTrue(
+            issues_lbn and all(i.code == "uninitialized" for i in issues_lbn)
+        )
+
     def test_rectangular_merge(self):
         for dtype in [torch.float16, torch.bfloat16, torch.float32, torch.float64]:
             with self.subTest(dtype=dtype):

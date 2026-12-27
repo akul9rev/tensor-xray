@@ -532,6 +532,123 @@ class ConfigAndDiagnostics(unittest.TestCase):
             [("incomplete_adapter", "head.1.bias", "error")],
         )
 
+    def test_missing_all_lora_and_per_layer_coverage_and_cli_codes(self):
+        # 1. Missing ALL LoRA pairs while saved modules/biases remain must FAIL (no_pairs error).
+        base = Header(
+            {
+                "layers.0.proj.weight": Tensor((4, 4), "F32"),
+                "layers.0.proj.bias": Tensor((4,), "F32"),
+                "layers.1.proj.weight": Tensor((4, 4), "F32"),
+                "layers.1.proj.bias": Tensor((4,), "F32"),
+                "head.weight": Tensor((2, 4), "F32"),
+                "head.bias": Tensor((2,), "F32"),
+            },
+            200,
+            100,
+        )
+        head_only = Header(
+            {
+                "base_model.model.head.weight": Tensor((2, 4), "F32"),
+                "base_model.model.head.bias": Tensor((2,), "F32"),
+            },
+            100,
+            50,
+        )
+        cfg_head_lora = AdapterConfig(
+            peft_type="LORA",
+            r=2,
+            lora_alpha=4,
+            target_modules=("proj",),
+            modules_to_save=("head",),
+        )
+        no_lora = check_lora(base, head_only, config=cfg_head_lora)
+        self.assertTrue(
+            any(i.code == "no_pairs" and i.severity == "error" for i in no_lora),
+            f"Expected no_pairs error when LoRA matrices absent, got {no_lora}",
+        )
+
+        # 2. Missing one intended layer (list AND regex target_modules) emits missing_target_layer warning.
+        one_layer_ad = Header(
+            {
+                "base_model.model.layers.0.proj.lora_A.weight": Tensor((2, 4), "F32"),
+                "base_model.model.layers.0.proj.lora_B.weight": Tensor((4, 2), "F32"),
+            },
+            100,
+            50,
+        )
+        for tm in (("proj",), r".*layers\.\d+\.proj"):
+            with self.subTest(target_modules=tm):
+                cfg = AdapterConfig(r=2, lora_alpha=4, target_modules=tm)
+                findings = check_lora(base, one_layer_ad, config=cfg)
+                self.assertEqual(
+                    [(f.code, f.tensor, f.severity) for f in findings],
+                    [("missing_target_layer", "layers.1.proj.weight", "warning")],
+                )
+
+        # 3. Intentionally restricted training via layers_to_transform or exclude_modules passes cleanly.
+        cfg_layers = AdapterConfig(
+            r=2, lora_alpha=4, target_modules=("proj",), layers_to_transform=(0,)
+        )
+        self.assertEqual(check_lora(base, one_layer_ad, config=cfg_layers), [])
+        cfg_excl = AdapterConfig(
+            r=2,
+            lora_alpha=4,
+            target_modules=("proj",),
+            exclude_modules=("layers.1.proj",),
+        )
+        self.assertEqual(check_lora(base, one_layer_ad, config=cfg_excl), [])
+
+        # 4. Verify CLI JSON and text exit codes (default=0 on warnings, --strict=1).
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bp = root / "base.safetensors"
+            ap = root / "adapter.safetensors"
+            cp = root / "adapter_config.json"
+            bp.write_bytes(
+                _pack_tensors(
+                    {
+                        "layers.0.proj.weight": ("F32", [4, 4]),
+                        "layers.1.proj.weight": ("F32", [4, 4]),
+                    }
+                )
+            )
+            ap.write_bytes(
+                _pack_tensors(
+                    {
+                        "base_model.model.layers.0.proj.lora_A.weight": ("F32", [2, 4]),
+                        "base_model.model.layers.0.proj.lora_B.weight": ("F32", [4, 2]),
+                    }
+                )
+            )
+            cp.write_text(
+                json.dumps(
+                    {
+                        "peft_type": "LORA",
+                        "r": 2,
+                        "lora_alpha": 4,
+                        "target_modules": ["proj"],
+                    }
+                ),
+                encoding="utf8",
+            )
+            with redirect_stdout(io.StringIO()) as out:
+                rc = main(["--json", "lora", str(bp), str(ap)])
+            self.assertEqual(rc, 0)
+            payload = json.loads(out.getvalue())
+            self.assertEqual(payload["status"], "warnings")
+            self.assertEqual(payload["findings"][0]["code"], "missing_target_layer")
+
+            with redirect_stdout(io.StringIO()) as out:
+                rc_strict = main(["--json", "lora", str(bp), str(ap), "--strict"])
+            self.assertEqual(rc_strict, 1)
+            self.assertEqual(json.loads(out.getvalue())["status"], "warnings")
+
+            # Plain text mode also succeeds/fails cleanly.
+            with redirect_stdout(io.StringIO()) as out_txt:
+                rc_txt = main(["lora", str(bp), str(ap), "--strict"])
+            self.assertEqual(rc_txt, 1)
+            self.assertIn("missing_target_layer", out_txt.getvalue())
+
     def test_auth_headers_require_https_and_block_downgrade(self):
         import os
         from unittest.mock import Mock
