@@ -49,57 +49,94 @@ def dtype_default_tolerances(dtype: Any) -> tuple[float, float]:
     return (1e-5, 1e-6)
 
 
+def _safe_float(value: float) -> float | None:
+    return value if math.isfinite(value) else None
+
+
+def _stable_norm(tensor: Any) -> float:
+    """Overflow-safe Euclidean norm (scales by max absolute entry in float64)."""
+    import torch
+
+    if tensor.numel() == 0:
+        return 0.0
+    t64 = tensor.to(torch.float64)
+    peak = float(t64.abs().max().item())
+    if peak == 0.0:
+        return 0.0
+    if not math.isfinite(peak):
+        return float("inf")
+    scaled = t64 / peak
+    return float(peak * scaled.norm().item())
+
+
+def _safe_round(value: float, digits: int = 4) -> float | None:
+    return round(value, digits) if math.isfinite(value) else None
+
+
+def _safe_sigfig(value: float) -> float | None:
+    return float(f"{value:.4g}") if math.isfinite(value) else None
+
+
 def _compute_diff_metrics(
     expected: Any,
     actual: Any,
     rtol: float,
     atol: float,
     base_weight: Any | None = None,
-) -> dict[str, int | float | str]:
+) -> dict[str, int | float | str | None]:
     import torch
 
-    metrics: dict[str, int | float | str] = {}
+    metrics: dict[str, int | float | str | None] = {}
     if not (expected.is_floating_point() or expected.is_complex()):
         mismatch = (actual != expected).sum().item()
         total = expected.numel()
         metrics["mismatched_pct"] = round(100.0 * mismatch / max(total, 1), 4)
         return metrics
 
-    exp_f = expected.to(
-        torch.float64 if expected.dtype == torch.float64 else torch.float32
-    )
-    act_f = actual.to(exp_f.dtype)
+    exp_f = expected.to(torch.float64)
+    act_f = actual.to(torch.float64)
     abs_diff = (act_f - exp_f).abs()
     max_abs = float(abs_diff.max().item()) if abs_diff.numel() else 0.0
     denom = exp_f.abs().clamp_min(1e-12)
     max_rel = float((abs_diff / denom).max().item()) if abs_diff.numel() else 0.0
     tol = atol + rtol * exp_f.abs()
     mismatched = int((abs_diff > tol).sum().item()) if abs_diff.numel() else 0
-    metrics["max_abs_diff"] = float(f"{max_abs:.4g}")
-    metrics["max_rel_diff"] = float(f"{max_rel:.4g}")
+    metrics["max_abs_diff"] = _safe_sigfig(max_abs)
+    metrics["max_rel_diff"] = _safe_sigfig(max_rel)
     metrics["mismatched_pct"] = round(100.0 * mismatched / max(abs_diff.numel(), 1), 4)
     if expected.is_floating_point() and abs_diff.numel():
         eps = torch.finfo(expected.dtype).eps
         nonzero = exp_f.abs() > 0
         if nonzero.any().item():
             ulp = exp_f[nonzero].abs() * eps
-            metrics["max_ulp"] = float(
-                f"{float((abs_diff[nonzero] / ulp).max().item()):.4g}"
+            metrics["max_ulp"] = _safe_sigfig(
+                float((abs_diff[nonzero] / ulp).max().item())
             )
     if base_weight is not None and abs_diff.numel():
-        base_f = base_weight.detach().to(exp_f.dtype)
+        base_f = base_weight.detach().to(torch.float64)
         exp_delta = exp_f - base_f
         act_delta = act_f - base_f
-        exp_delta_norm = float(exp_delta.norm().item())
-        act_delta_norm = float(act_delta.norm().item())
-        if exp_delta_norm > 0:
-            metrics["update_ratio"] = round(act_delta_norm / exp_delta_norm, 4)
-            if act_delta_norm > 0:
-                cosine = float(
-                    (exp_delta * act_delta).sum().item()
-                    / (exp_delta_norm * act_delta_norm)
+        exp_delta_norm = _stable_norm(exp_delta)
+        act_delta_norm = _stable_norm(act_delta)
+        if exp_delta_norm > 0 and math.isfinite(exp_delta_norm):
+            ratio = (
+                act_delta_norm / exp_delta_norm
+                if math.isfinite(act_delta_norm)
+                else float("inf")
+            )
+            metrics["update_ratio"] = _safe_round(ratio, 4)
+            if (
+                act_delta_norm > 0
+                and math.isfinite(act_delta_norm)
+                and math.isfinite(exp_delta_norm)
+            ):
+                dot = float(
+                    ((exp_delta / exp_delta_norm) * (act_delta / act_delta_norm))
+                    .sum()
+                    .item()
                 )
-                metrics["update_cosine"] = round(max(-1.0, min(1.0, cosine)), 4)
+                if math.isfinite(dot):
+                    metrics["update_cosine"] = round(max(-1.0, min(1.0, dot)), 4)
             exp_changed = exp_delta != 0
             n_changed = int(exp_changed.sum().item())
             if n_changed > 0:
@@ -135,7 +172,7 @@ def _compute_diff_metrics(
     return metrics
 
 
-def _format_metrics(metrics: dict[str, int | float | str]) -> str:
+def _format_metrics(metrics: dict[str, int | float | str | None]) -> str:
     parts = [f"{k}={v}" for k, v in metrics.items()]
     note = ""
     ratio = metrics.get("update_ratio")
@@ -248,122 +285,149 @@ def _compare(
         return Finding("nonfinite", name, "Found NaN or infinity")
     if base_weight is not None:
         base_dev = base_weight.detach().to(actual.device)
-        actual_det = actual.detach()
         if torch.equal(actual_det, expected):
             return None
-        if not torch.equal(expected, base_dev) and torch.equal(actual_det, base_dev):
-            metrics = _compute_diff_metrics(
-                expected, actual_det, rtol, atol, base_weight=base_dev
-            )
-            if (
-                allow_rounding_warning
-                and raw_delta_factory is not None
-                and _is_vanished_to_rounding(
-                    expected,
-                    base_dev,
-                    raw_delta_factory().to(actual.device),
-                )
+        # Respect explicit non-zero tolerances supplied by the caller; run the
+        # sensitive per-element delta/anomaly checks under automatic defaults.
+        explicit_nonzero_tol = not allow_rounding_warning and (rtol > 0 or atol > 0)
+        if not explicit_nonzero_tol:
+            if not torch.equal(expected, base_dev) and torch.equal(
+                actual_det, base_dev
             ):
-                return Finding(
-                    "rounding",
-                    name,
-                    f"Weight equals base; small update is within native {expected.dtype} rounding bound ({_format_metrics(metrics)})",
-                    severity="warning",
-                    metrics=metrics,
+                metrics = _compute_diff_metrics(
+                    expected, actual_det, rtol, atol, base_weight=base_dev
                 )
-            return Finding(
-                "values",
-                name,
-                f"Weight is identical to base despite representable update ({_format_metrics(metrics)})",
-                metrics=metrics,
-            )
-        # Compute independent delta buffers (never mutate caller tensors when
-        # expected/actual are already FP32 or FP64).
-        exp_f = expected.to(
-            torch.float64 if expected.dtype == torch.float64 else torch.float32
-        )
-        act_f = actual_det.to(exp_f.dtype)
-        base_f = base_dev.to(exp_f.dtype)
-        exp_delta = exp_f - base_f
-        act_delta = act_f - base_f
-        del exp_f, act_f
-        exp_norm = float(exp_delta.norm().item())
-        act_norm = float(act_delta.norm().item())
-        exp_changed = exp_delta != 0
-        act_changed = act_delta != 0
-        lost_mask = exp_changed & ~act_changed
-        reversed_mask = exp_changed & act_changed & ((exp_delta * act_delta) < 0)
-        over_mask = (
-            exp_changed
-            & act_changed
-            & ((exp_delta * act_delta) > 0)
-            & (act_delta.abs() > exp_delta.abs() * 1.25)
-        )
-        unexp_mask = ~exp_changed & act_changed
-        anomaly_mask = lost_mask | reversed_mask | over_mask | unexp_mask
-        has_lost = bool(lost_mask.any().item())
-        has_anomaly = bool(anomaly_mask.any().item())
-        unexplained_anomaly = has_anomaly
-        if (
-            has_anomaly
-            and allow_rounding_warning
-            and raw_delta_factory is not None
-            and expected.dtype in {torch.float16, torch.bfloat16}
-        ):
-            eps = torch.finfo(expected.dtype).eps
-            subnormal_step = float(
-                torch.nextafter(
-                    torch.tensor(0.0, dtype=expected.dtype),
-                    torch.tensor(1.0, dtype=expected.dtype),
-                ).item()
-            )
-            raw_d = raw_delta_factory().to(actual.device).to(torch.float32)
-            one_ulp = (base_f.abs() + raw_d.abs()) * eps + subnormal_step
-            diff_abs = (exp_delta - act_delta).abs()
-            explainable = (
-                bool(raw_d.any().item())
-                and bool(((diff_abs <= one_ulp) | ~anomaly_mask).all().item())
-                and bool(((raw_d.abs() <= one_ulp) | ~lost_mask).all().item())
-            )
-            unexplained_anomaly = not explainable
-        del base_f
-        if exp_norm > 0:
-            ratio = act_norm / exp_norm
-            cosine = (
-                float((exp_delta * act_delta).sum().item() / (exp_norm * act_norm))
-                if act_norm > 0
-                else 0.0
-            )
-            bad_delta = cosine < 0.85 or abs(ratio - 1.0) > 0.15 or unexplained_anomaly
-        else:
-            bad_delta = act_norm > 0
-        del exp_delta, act_delta
-        if bad_delta:
-            metrics = _compute_diff_metrics(
-                expected, actual_det, rtol, atol, base_weight=base_dev
-            )
-            if allow_rounding_warning and raw_delta_factory is not None:
-                raw_delta = raw_delta_factory().to(actual.device)
-                has_nonzero_raw = bool(raw_delta.any().item())
                 if (
-                    has_nonzero_raw
-                    and _is_vanished_to_rounding(expected, base_dev, raw_delta)
-                    and _is_native_rounding(expected, actual_det, base_dev, raw_delta)
+                    allow_rounding_warning
+                    and raw_delta_factory is not None
+                    and _is_vanished_to_rounding(
+                        expected,
+                        base_dev,
+                        raw_delta_factory().to(actual.device),
+                    )
                 ):
                     return Finding(
                         "rounding",
                         name,
-                        f"Small update differs within native {expected.dtype} rounding bound ({_format_metrics(metrics)})",
+                        f"Weight equals base; small update is within native {expected.dtype} rounding bound ({_format_metrics(metrics)})",
                         severity="warning",
                         metrics=metrics,
                     )
-            if exp_norm == 0:
-                detail_msg = f"Unexpected change where expected update is zero ({_format_metrics(metrics)})"
-            elif unexplained_anomaly and has_lost:
-                detail_msg = f"Partial or missing LoRA update detected ({_format_metrics(metrics)})"
+                return Finding(
+                    "values",
+                    name,
+                    f"Weight is identical to base despite representable update ({_format_metrics(metrics)})",
+                    metrics=metrics,
+                )
+            # Compute independent delta buffers in float64 to avoid both FP32/FP64
+            # input mutation and norm overflow on large finite weights.
+            exp_f = expected.to(torch.float64)
+            act_f = actual_det.to(torch.float64)
+            base_f = base_dev.to(torch.float64)
+            exp_delta = exp_f - base_f
+            act_delta = act_f - base_f
+            exp_norm = _stable_norm(exp_delta)
+            act_norm = _stable_norm(act_delta)
+            eps = (
+                torch.finfo(expected.dtype).eps if expected.is_floating_point() else 0.0
+            )
+            subnormal_step = (
+                float(
+                    torch.nextafter(
+                        torch.tensor(0.0, dtype=expected.dtype),
+                        torch.tensor(1.0, dtype=expected.dtype),
+                    ).item()
+                )
+                if expected.is_floating_point()
+                else 0.0
+            )
+            exp_changed = exp_delta != 0
+            act_changed = act_delta != 0
+            lost_mask = exp_changed & ~act_changed
+            reversed_mask = exp_changed & act_changed & ((exp_delta * act_delta) < 0)
+            over_mask = (
+                exp_changed
+                & act_changed
+                & ((exp_delta * act_delta) > 0)
+                & (act_delta.abs() > exp_delta.abs() * 1.25)
+            )
+            unexp_mask = ~exp_changed & act_changed
+            anomaly_mask = lost_mask | reversed_mask | over_mask | unexp_mask
+            has_lost = bool(lost_mask.any().item())
+            has_anomaly = bool(anomaly_mask.any().item())
+            unexplained_anomaly = has_anomaly
+            if has_anomaly and allow_rounding_warning:
+                diff_abs = (exp_delta - act_delta).abs()
+                if expected.dtype in {torch.float16, torch.bfloat16}:
+                    if raw_delta_factory is not None:
+                        raw_d = raw_delta_factory().to(actual.device).to(torch.float64)
+                        one_ulp = (base_f.abs() + raw_d.abs()) * eps + subnormal_step
+                        explainable = (
+                            bool(raw_d.any().item())
+                            and bool(
+                                ((diff_abs <= one_ulp) | ~anomaly_mask).all().item()
+                            )
+                            and bool(
+                                ((raw_d.abs() <= one_ulp) | ~lost_mask).all().item()
+                            )
+                        )
+                        unexplained_anomaly = not explainable
+                elif expected.is_floating_point():
+                    # Allow tiny (~1.5 ULP) FP32/FP64 accumulation-order noise
+                    # while still catching deliberate 2*eps missing/reversed/doubled errors.
+                    acc_ulp = (
+                        torch.maximum(base_f.abs(), exp_f.abs()) * (1.5 * eps)
+                        + subnormal_step
+                    )
+                    unexplained_anomaly = not bool(
+                        ((diff_abs <= acc_ulp) | ~anomaly_mask).all().item()
+                    )
+            del exp_f, act_f, base_f
+            if exp_norm > 0 and math.isfinite(exp_norm):
+                ratio = act_norm / exp_norm if math.isfinite(act_norm) else float("inf")
+                cosine = (
+                    float(
+                        ((exp_delta / exp_norm) * (act_delta / act_norm)).sum().item()
+                    )
+                    if act_norm > 0 and math.isfinite(act_norm)
+                    else 0.0
+                )
+                bad_delta = (
+                    cosine < 0.85 or abs(ratio - 1.0) > 0.15 or unexplained_anomaly
+                )
+            elif exp_norm > 0:
+                bad_delta = unexplained_anomaly
             else:
-                detail_msg = f"Merged update disagrees with expected LoRA delta ({_format_metrics(metrics)})"
-            return Finding("values", name, detail_msg, metrics=metrics)
+                bad_delta = act_norm > 0
+            del exp_delta, act_delta
+            if bad_delta:
+                metrics = _compute_diff_metrics(
+                    expected, actual_det, rtol, atol, base_weight=base_dev
+                )
+                if allow_rounding_warning and raw_delta_factory is not None:
+                    raw_delta = raw_delta_factory().to(actual.device)
+                    has_nonzero_raw = bool(raw_delta.any().item())
+                    if (
+                        has_nonzero_raw
+                        and _is_vanished_to_rounding(expected, base_dev, raw_delta)
+                        and _is_native_rounding(
+                            expected, actual_det, base_dev, raw_delta
+                        )
+                    ):
+                        return Finding(
+                            "rounding",
+                            name,
+                            f"Small update differs within native {expected.dtype} rounding bound ({_format_metrics(metrics)})",
+                            severity="warning",
+                            metrics=metrics,
+                        )
+                if exp_norm == 0:
+                    detail_msg = f"Unexpected change where expected update is zero ({_format_metrics(metrics)})"
+                elif unexplained_anomaly and has_lost:
+                    detail_msg = f"Partial or missing LoRA update detected ({_format_metrics(metrics)})"
+                else:
+                    detail_msg = f"Merged update disagrees with expected LoRA delta ({_format_metrics(metrics)})"
+                return Finding("values", name, detail_msg, metrics=metrics)
     if is_fp8:
         equal = (
             torch.allclose(

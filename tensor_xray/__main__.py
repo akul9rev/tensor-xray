@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import json
+import math
 import re
 import sys
 from collections.abc import Iterable
@@ -97,6 +98,16 @@ def _filter_tensors(
     return matched, total_matched
 
 
+def _sanitize_json(value: Any) -> Any:
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {k: _sanitize_json(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_sanitize_json(v) for v in value]
+    return value
+
+
 def render(
     report: dict[str, Any],
     machine: bool,
@@ -117,13 +128,13 @@ def render(
             report["tensors"] = filtered
             report["matched_tensors"] = total_matched
     if machine:
-        print(json.dumps(report, ensure_ascii=True))
+        print(json.dumps(_sanitize_json(report), ensure_ascii=True, allow_nan=False))
         return
     try:
         from rich.console import Console
         from rich.table import Table
     except ImportError:
-        print(json.dumps(report, indent=2))
+        print(json.dumps(_sanitize_json(report), indent=2, allow_nan=False))
         return
     console = Console(markup=False, highlight=False)
     state = report["status"]

@@ -33,7 +33,7 @@ class Finding:
     tensor: str
     detail: str
     severity: str = "error"
-    metrics: dict[str, int | float | str] | None = None
+    metrics: dict[str, int | float | str | None] | None = None
 
     def to_dict(self) -> dict[str, object]:
         data: dict[str, object] = {

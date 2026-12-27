@@ -224,3 +224,9 @@ Append the dated record before each handoff. Include failed experiments and corr
 - Tested 12-shard→12-shard and 12-shard→single-file `verify_merge()` (exercising `_CheckpointReader` LRU eviction past `max_open=8`), multi-layer PEFT with `rank_pattern`/`alpha_pattern`/`rsLoRA`/`missing_target_module`/`modules_to_save`, `weight_norm`, special Safetensors dtypes (`empty`, `scalar`, `U8`, `I32`, `BOOL`, `F8_E4M3`), real `gzip` config rejection, `HEAD 302->200`, and Unicode subprocess CLI cleanliness (`stderr == ''`, valid JSON).
 - Fixed `verify_load()` crashing with `NotImplementedError` on FP8 tensors (`torch.isfinite` not implemented for `float8_*`) by checking finiteness/tolerances via `float32` and exact equality via `uint8` view.
 - Added trillion-parameter (`T`) formatting in `__main__._fmt_params()`.
+
+## 2026-12-27 / 25 / FP32 equivalent-merge false positives & strict JSON overflow protection
+
+- Added `~1.5 ULP` accumulation-order tolerance for FP32/FP64 inside `runtime._compare()` auto-mode anomaly checks (preventing false positives on reversed rank summation and FP64 intermediate accumulation while still catching deliberate `2 * eps` errors), and respected explicit non-zero `rtol`/`atol` overrides.
+- Added overflow-safe `_stable_norm()` (scaling by max abs entry in `float64`) and finite metric sanitization in `runtime.py`, plus `_sanitize_json()` + `json.dumps(..., allow_nan=False)` in `__main__.py` so huge finite FP32/FP64 values never emit non-standard `Infinity`/`NaN` JSON.
+- Added regression tests covering 20 reversed/FP64-accumulated FP32 merges, explicit tolerance overrides, and huge finite `1e30` FP32 / `1e250` FP64 strict JSON output.

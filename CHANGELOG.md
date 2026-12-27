@@ -49,6 +49,8 @@ All notable changes to Tensor X-Ray are documented in this file.
 - Added friendly installation guidance (`pip install "tensor-xray[verify]"`) when optional verification dependencies are missing.
 - Fixed `verify_load()` crashing with `NotImplementedError` on PyTorch FP8 tensors (e.g., `float8_e4m3fn`) by checking finiteness and diffs via `float32`/`uint8`.
 - Added trillion-parameter (`T`) formatting in CLI `_fmt_params()`.
+- Fixed false positives on equivalent FP32 merges (reversed rank summation / FP64 intermediate accumulation) and honored explicit non-zero `rtol`/`atol` overrides without forcing the stricter auto-mode anomaly check.
+- Prevented norm overflow and non-standard `Infinity`/`NaN` JSON output on huge finite FP32/FP64 values via overflow-safe `_stable_norm()` and `allow_nan=False` sanitization.
 
 ## 0.1.0a3
 - Added tolerance/scale validation, interrupted-response CLI handling, `benchmark.py`, `MANIFEST.in`, and `release_check.py`.

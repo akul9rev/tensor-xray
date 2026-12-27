@@ -481,6 +481,103 @@ class Numerical(unittest.TestCase):
 
         self.assertEqual(_fmt_params(1_500_000_000_000), "1.50T")
 
+    def test_fp32_equivalent_accumulation_orders_and_explicit_tol(self):
+        torch.manual_seed(2026)
+        for seed in range(20):
+            torch.manual_seed(seed)
+            w = torch.randn(32, 32, dtype=torch.float32)
+            a = torch.randn(16, 32, dtype=torch.float32) * 0.1
+            b = torch.randn(32, 16, dtype=torch.float32) * 0.1
+            # Reversed rank summation order.
+            rev = w + b.flip(1) @ a.flip(0)
+            # Higher-precision intermediate accumulation.
+            hi = (w.double() + (b.double() @ a.double())).float()
+            for candidate in (rev, hi):
+                self.assertEqual(
+                    _verify_values(
+                        {"w": w},
+                        {"w": ("a", "b")},
+                        {"w": w}.get,
+                        {"a": a, "b": b}.get,
+                        {"w": candidate}.get,
+                        1.0,
+                        None,
+                        None,
+                    ),
+                    [],
+                )
+        # Explicit non-zero tolerance must be honored without overriding allclose.
+        w = torch.ones((4, 4), dtype=torch.float32)
+        a = torch.full((1, 4), 1.0, dtype=torch.float32)
+        b = torch.full((4, 1), 2e-6, dtype=torch.float32)
+        self.assertEqual(
+            _verify_values(
+                {"w": w},
+                {"w": ("a", "b")},
+                {"w": w}.get,
+                {"a": a, "b": b}.get,
+                {"w": w}.get,
+                1.0,
+                1e-3,
+                1e-3,
+            ),
+            [],
+        )
+
+    def test_large_finite_values_produce_strict_json_metrics(self):
+        import io
+        import json
+        from contextlib import redirect_stdout
+
+        from tensor_xray.__main__ import render
+        from tensor_xray.runtime import _compare
+
+        for dtype, val in [(torch.float32, 1e30), (torch.float64, 1e250)]:
+            with self.subTest(dtype=dtype):
+                base = torch.full((2, 2), val, dtype=dtype)
+                expected = torch.full((2, 2), val * 1.5, dtype=dtype)
+                actual = torch.full((2, 2), val * 3.0, dtype=dtype)
+                finding = _compare("w", expected, actual, 1e-5, 1e-6, base_weight=base)
+                self.assertIsNotNone(finding)
+                with redirect_stdout(io.StringIO()) as out:
+                    render(
+                        {
+                            "status": "issues",
+                            "scope": "test",
+                            "findings": [finding.to_dict()],
+                        },
+                        True,
+                    )
+                parsed = json.loads(
+                    out.getvalue(),
+                    parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)),
+                )
+                self.assertEqual(parsed["status"], "issues")
+                self.assertEqual(parsed["findings"][0]["metrics"]["update_ratio"], 4.0)
+
+        # Explicitly sanitize injected Infinity in render() -> null (strict JSON).
+        with redirect_stdout(io.StringIO()) as out:
+            render(
+                {
+                    "status": "issues",
+                    "scope": "test",
+                    "findings": [
+                        {
+                            "code": "values",
+                            "tensor": "w",
+                            "detail": "overflow",
+                            "metrics": {"update_ratio": float("inf")},
+                        }
+                    ],
+                },
+                True,
+            )
+        parsed = json.loads(
+            out.getvalue(),
+            parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)),
+        )
+        self.assertIsNone(parsed["findings"][0]["metrics"]["update_ratio"])
+
     def test_rectangular_merge(self):
         for dtype in [torch.float16, torch.bfloat16, torch.float32, torch.float64]:
             with self.subTest(dtype=dtype):
