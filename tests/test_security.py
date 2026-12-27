@@ -24,6 +24,12 @@ class Security(unittest.TestCase):
             "(a|a?)+$",
             "(a|aa)+$",
             "((a)+)+$",
+            r".*a.*a.*a.*a.*a.*a.*a.*a.*a.*a.*b",
+            r"a+a+a+a+a+a+a+a+a+a+b",
+            r"a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a+b",
+            r"(a)\1+b",
+            r"(?=(a+))\1+b",
+            r"zblock\.proj(?#comment)",
             "(.*a){20}",
             "a" * 300,
             r"x{101}",
@@ -119,6 +125,25 @@ class Security(unittest.TestCase):
             injected = "https://huggingface.co/org/repo/resolve/main/m.safetensors\r\nX-Inject: 1"
             self.assertFalse(is_url(injected))
             self.assertNotIn("Authorization", _auth_headers(injected))
+            self.assertFalse(is_url("https://huggingface.co/x\x85foo"))
+            self.assertNotIn(
+                "Authorization",
+                _auth_headers(
+                    "https://huggingface.co:8443/org/repo/resolve/main/m.safetensors"
+                ),
+            )
+            self.assertNotIn(
+                "Authorization",
+                _auth_headers(
+                    "https://user:pass@huggingface.co/org/repo/resolve/main/m.safetensors"
+                ),
+            )
+            self.assertIn(
+                "Authorization",
+                _auth_headers(
+                    "https://huggingface.co:443/org/repo/resolve/main/m.safetensors"
+                ),
+            )
             self.assertIn(
                 "Authorization",
                 _auth_headers(

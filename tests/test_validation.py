@@ -711,6 +711,19 @@ class Numerical(unittest.TestCase):
             f"Unexpected complex warning: {[str(w.message) for w in caught]}",
         )
 
+        # 5. NestedTensor must not crash accessing .shape.
+        if hasattr(torch, "nested") and hasattr(torch.nested, "nested_tensor"):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                nt = torch.nested.nested_tensor([torch.ones(2, 2), torch.ones(3, 2)])
+            nm = torch.nn.Module()
+            nm.register_buffer("nt", nt)
+            issues_nt = verify_load(nm, {"nt": nt})
+            self.assertEqual(
+                [(i.code, i.severity) for i in issues_nt],
+                [("unsupported_layout", "warning")],
+            )
+
     def test_rectangular_merge(self):
         for dtype in [torch.float16, torch.bfloat16, torch.float32, torch.float64]:
             with self.subTest(dtype=dtype):

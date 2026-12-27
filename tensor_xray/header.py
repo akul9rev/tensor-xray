@@ -117,14 +117,14 @@ class Header:
         }
 
 
+def _has_control_chars(text: str) -> bool:
+    return any(ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F for ch in text)
+
+
 def is_url(path: str | Path) -> bool:
     """Return True if path uses an HTTP or HTTPS URL scheme without control characters."""
     text = str(path)
-    if (
-        not text
-        or text != text.strip()
-        or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text)
-    ):
+    if not text or text != text.strip() or _has_control_chars(text):
         return False
     scheme = urlsplit(text).scheme.lower()
     return scheme in {"http", "https"}
@@ -171,17 +171,23 @@ def _natural(x: Any) -> bool:
 
 def _auth_headers(url: str) -> dict[str, str]:
     headers = {"User-Agent": USER_AGENT}
-    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in url):
+    if _has_control_chars(url):
         return headers
     parts = urlsplit(url)
+    if parts.username is not None or parts.password is not None:
+        return headers
+    try:
+        port = parts.port
+    except ValueError:
+        return headers
     scheme = parts.scheme.lower()
     host = (parts.hostname or "").lower()
     raw_token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
     token = raw_token.strip() if raw_token else ""
     if token and any(ch in token for ch in ("\r", "\n")):
         raise ValueError("HF_TOKEN must not contain newline characters")
-    # RFC 6750: bearer tokens must only ever be sent over HTTPS.
-    if token and scheme == "https" and host in HF_HOSTS:
+    # RFC 6750: bearer tokens must only ever be sent over HTTPS on default port 443.
+    if token and scheme == "https" and host in HF_HOSTS and port in (None, 443):
         headers["Authorization"] = f"Bearer {token}"
     return headers
 
@@ -295,7 +301,7 @@ def _pooled_request(
         if parts.query:
             target = f"{target}?{parts.query}"
         req_headers = dict(headers)
-        if scheme != "https" or key[1] not in HF_HOSTS:
+        if scheme != "https" or key[1] not in HF_HOSTS or port != 443:
             req_headers = {
                 k: v for k, v in req_headers.items() if k.lower() != "authorization"
             }

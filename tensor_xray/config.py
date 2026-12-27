@@ -26,7 +26,10 @@ from .header import (
 
 _MAX_PATTERN_LEN = 256
 _MAX_PATTERN_ENTRIES = 4096
+_MAX_TARGET_MODULES = 16384
+_MAX_REGEX_QUANTIFIERS = 4
 _LARGE_REPEAT_RE = re.compile(r"\{\s*(\d+)(?:\s*,\s*(\d*))?\s*\}")
+_UNSAFE_REGEX_FEATURE_RE = re.compile(r"\\[1-9]|\(\?(?:P=|[=!<#])")
 
 
 def _is_quantifier_start(pattern: str, idx: int) -> bool:
@@ -41,19 +44,19 @@ def _is_quantifier_start(pattern: str, idx: int) -> bool:
 
 
 def _is_safe_regex(pattern: str) -> bool:
-    """Screen regex patterns against classic ReDoS constructs (nested quantifiers, quantified alternation, huge repeats)."""
+    """Screen regex patterns against ReDoS (nested/excessive quantifiers, backrefs, lookarounds)."""
     if len(pattern) > _MAX_PATTERN_LEN:
+        return False
+    if _UNSAFE_REGEX_FEATURE_RE.search(pattern):
         return False
     for match in _LARGE_REPEAT_RE.finditer(pattern):
         lo = int(match[1])
         hi = int(match[2]) if match[2] else lo
         if lo > 100 or hi > 100:
             return False
-    # Parse parentheses respecting escapes and character classes to catch nested
-    # groups, alternation, or inner quantifiers inside ANY quantified group
-    # (e.g. "(a|a?)+", "(a|aa)+", "((a)+)+", "(.*)+").
     stack: list[dict[str, bool]] = []
     in_class = False
+    quant_count = 0
     i = 0
     n = len(pattern)
     while i < n:
@@ -88,13 +91,28 @@ def _is_safe_regex(pattern: str) -> bool:
                     stack[-1]["has_quant"] = True
             i += 1
             continue
-        if stack:
-            if ch == "|":
-                stack[-1]["has_alt"] = True
-            elif ch in {"+", "*", "?"} or (
-                ch == "{" and _LARGE_REPEAT_RE.match(pattern, i) is not None
-            ):
-                stack[-1]["has_quant"] = True
+        if ch in {"+", "*", "?"}:
+            # Ignore non-capturing group marker "(?:" and lazy modifier "?*" / "+?"
+            is_non_capturing = ch == "?" and i > 0 and pattern[i - 1] == "("
+            is_lazy_mod = ch == "?" and i > 0 and pattern[i - 1] in {"+", "*", "}", "?"}
+            if not is_non_capturing and not is_lazy_mod:
+                quant_count += 1
+                if quant_count > _MAX_REGEX_QUANTIFIERS:
+                    return False
+                if stack:
+                    stack[-1]["has_quant"] = True
+        elif ch == "{":
+            m = _LARGE_REPEAT_RE.match(pattern, i)
+            if m is not None:
+                quant_count += 1
+                if quant_count > _MAX_REGEX_QUANTIFIERS:
+                    return False
+                if stack:
+                    stack[-1]["has_quant"] = True
+                i = m.end()
+                continue
+        elif ch == "|" and stack:
+            stack[-1]["has_alt"] = True
         i += 1
     return True
 
@@ -234,6 +252,10 @@ def _parse_config_dict(data: Any) -> AdapterConfig:
     if raw_targets is None:
         targets = None
     elif isinstance(raw_targets, list) and all(isinstance(x, str) for x in raw_targets):
+        if len(raw_targets) > _MAX_TARGET_MODULES:
+            raise ValueError(
+                f"adapter_config.json field 'target_modules' exceeds {_MAX_TARGET_MODULES} entries"
+            )
         targets = tuple(raw_targets)
     elif isinstance(raw_targets, str):
         targets = raw_targets

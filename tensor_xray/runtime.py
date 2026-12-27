@@ -311,6 +311,19 @@ def _compare(
             f"Non-tensor state entry ({type(actual).__name__}) is not supported for numerical verification",
             severity="warning",
         )
+    if expected.is_nested or actual.is_nested:
+        if expected.is_nested != actual.is_nested:
+            return Finding(
+                "layout",
+                name,
+                "Nested tensor structure differs from checkpoint",
+            )
+        return Finding(
+            "unsupported_layout",
+            name,
+            "Nested tensors are not supported for numerical verification",
+            severity="warning",
+        )
     if expected.shape != actual.shape or expected.dtype != actual.dtype:
         return Finding(
             "layout",
