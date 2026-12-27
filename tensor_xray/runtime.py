@@ -575,11 +575,11 @@ class _CheckpointReader:
         self._handles: OrderedDict[Path, Any] = OrderedDict()
         resolved = resolve_source(path)
         self._path = Path(resolved)
+        self._weight_map: dict[str, Path] | None = None
+        self._single: Any = None
         if is_index(resolved):
             _, self._weight_map = read_local_weight_map(self._path)
-            self._single = None
         else:
-            self._weight_map = None
             self._single = self._safe_open(str(self._path), framework="pt")
 
     def __enter__(self) -> _CheckpointReader:  # noqa: PYI034 - keep stdlib-only on Python 3.10
