@@ -164,6 +164,20 @@ def _compute_diff_metrics(
                     metrics["overapplied_update_fraction"] = round(
                         n_over / n_changed, 4
                     )
+                n_under = int(
+                    (
+                        exp_changed
+                        & (act_delta != 0)
+                        & ((exp_delta * act_delta) > 0)
+                        & (act_delta.abs() < exp_delta.abs() * 0.75)
+                    )
+                    .sum()
+                    .item()
+                )
+                if n_under > 0:
+                    metrics["underapplied_update_fraction"] = round(
+                        n_under / n_changed, 4
+                    )
             n_unexp = int(((exp_delta == 0) & (act_delta != 0)).sum().item())
             if n_unexp > 0:
                 metrics["unexpected_update_fraction"] = round(
@@ -180,6 +194,7 @@ def _format_metrics(metrics: dict[str, int | float | str | None]) -> str:
     lost = metrics.get("lost_update_fraction")
     rev = metrics.get("reversed_update_fraction")
     over = metrics.get("overapplied_update_fraction")
+    under = metrics.get("underapplied_update_fraction")
     unexp = metrics.get("unexpected_update_fraction")
     if isinstance(cosine, (int, float)) and cosine < 0.0:
         note = " (update direction reversed)"
@@ -195,6 +210,8 @@ def _format_metrics(metrics: dict[str, int | float | str | None]) -> str:
         note = " (localized reversed update)"
     elif isinstance(over, (int, float)) and over > 0.0:
         note = " (localized overapplied update)"
+    elif isinstance(under, (int, float)) and under > 0.0:
+        note = " (localized underapplied update)"
     elif isinstance(unexp, (int, float)) and unexp > 0.0:
         note = " (unexpected update outside target)"
     return ", ".join(parts) + note
@@ -261,6 +278,7 @@ def _compare(
     base_weight: Any | None = None,
     raw_delta_factory: Callable[[], Any] | None = None,
     allow_rounding_warning: bool = False,
+    respect_explicit_tol: bool = False,
 ) -> Finding | None:
     import torch
 
@@ -287,10 +305,9 @@ def _compare(
         base_dev = base_weight.detach().to(actual.device)
         if torch.equal(actual_det, expected):
             return None
-        # Respect explicit non-zero tolerances supplied by the caller; run the
-        # sensitive per-element delta/anomaly checks under automatic defaults.
-        explicit_nonzero_tol = not allow_rounding_warning and (rtol > 0 or atol > 0)
-        if not explicit_nonzero_tol:
+        # Bypass the sensitive per-element delta/anomaly checks only when the caller
+        # explicitly supplied BOTH non-zero tolerances (or called _compare directly).
+        if not respect_explicit_tol:
             if not torch.equal(expected, base_dev) and torch.equal(
                 actual_det, base_dev
             ):
@@ -351,8 +368,16 @@ def _compare(
                 & ((exp_delta * act_delta) > 0)
                 & (act_delta.abs() > exp_delta.abs() * 1.25)
             )
+            under_mask = (
+                exp_changed
+                & act_changed
+                & ((exp_delta * act_delta) > 0)
+                & (act_delta.abs() < exp_delta.abs() * 0.75)
+            )
             unexp_mask = ~exp_changed & act_changed
-            anomaly_mask = lost_mask | reversed_mask | over_mask | unexp_mask
+            anomaly_mask = (
+                lost_mask | reversed_mask | over_mask | under_mask | unexp_mask
+            )
             has_lost = bool(lost_mask.any().item())
             has_anomaly = bool(anomaly_mask.any().item())
             unexplained_anomaly = has_anomaly
@@ -788,6 +813,9 @@ def _verify_values(
                 delta = delta.t().contiguous()
             delta.mul_(layer_scale)
             auto_tol = rtol is None and atol is None
+            explicit_both_nonzero = (
+                rtol is not None and atol is not None and (rtol > 0 or atol > 0)
+            )
             if auto_tol and w.dtype in {torch.float16, torch.bfloat16}:
                 # Compute lazily only if a low-precision mismatch is actually hit.
                 def _recompute_delta(
@@ -814,6 +842,7 @@ def _verify_values(
         else:
             expected = w
             tol = (0.0, 0.0)
+            explicit_both_nonzero = False
         if issue := _compare(
             key,
             expected,
@@ -822,6 +851,7 @@ def _verify_values(
             base_weight=base_for_diag,
             raw_delta_factory=raw_delta_factory,
             allow_rounding_warning=auto_tol,
+            respect_explicit_tol=explicit_both_nonzero,
         ):
             issues.append(issue)
     return issues

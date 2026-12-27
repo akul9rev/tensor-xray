@@ -51,6 +51,9 @@ All notable changes to Tensor X-Ray are documented in this file.
 - Added trillion-parameter (`T`) formatting in CLI `_fmt_params()`.
 - Fixed false positives on equivalent FP32 merges (reversed rank summation / FP64 intermediate accumulation) and honored explicit non-zero `rtol`/`atol` overrides without forcing the stricter auto-mode anomaly check.
 - Prevented norm overflow and non-standard `Infinity`/`NaN` JSON output on huge finite FP32/FP64 values via overflow-safe `_stable_norm()` and `allow_nan=False` sanitization.
+- Added localized `underapplied_update_fraction` detection for partially underapplied/half-applied LoRA updates (1–20% at `4 * eps` across FP16/BF16/FP32/FP64).
+- Fixed partial tolerance overrides (supplying only `--atol 0` or only `--rtol 0`) so they no longer disable automatic anomaly detection.
+- Added a permanent 12-shard LRU eviction and cross-layout merge regression test in `tests/test_runtime.py`.
 
 ## 0.1.0a3
 - Added tolerance/scale validation, interrupted-response CLI handling, `benchmark.py`, `MANIFEST.in`, and `release_check.py`.

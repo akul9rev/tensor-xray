@@ -346,7 +346,15 @@ class Numerical(unittest.TestCase):
                 base_orig = base.clone()
                 exp_orig = expected.clone()
                 act_orig = actual.clone()
-                finding = _compare("w", expected, actual, 1e-5, 1e-6, base_weight=base)
+                finding = _compare(
+                    "w",
+                    expected,
+                    actual,
+                    1e-5,
+                    1e-6,
+                    base_weight=base,
+                    respect_explicit_tol=True,
+                )
                 self.assertIsNotNone(finding)
                 self.assertTrue(torch.equal(base, base_orig))
                 self.assertTrue(torch.equal(expected, exp_orig))
@@ -462,7 +470,7 @@ class Numerical(unittest.TestCase):
         self.assertEqual(disjoint_issues[0].code, "untied")
         self.assertNotIn("share storage", disjoint_issues[0].detail)
 
-    def test_verify_load_float8_buffer_and_12_shard_lru_eviction(self):
+    def test_verify_load_float8_buffer_and_trillion_params(self):
         if hasattr(torch, "float8_e4m3fn"):
             fm = torch.nn.Module()
             fm.register_buffer("q", torch.ones(2, 2, dtype=torch.float8_e4m3fn))
@@ -537,7 +545,15 @@ class Numerical(unittest.TestCase):
                 base = torch.full((2, 2), val, dtype=dtype)
                 expected = torch.full((2, 2), val * 1.5, dtype=dtype)
                 actual = torch.full((2, 2), val * 3.0, dtype=dtype)
-                finding = _compare("w", expected, actual, 1e-5, 1e-6, base_weight=base)
+                finding = _compare(
+                    "w",
+                    expected,
+                    actual,
+                    1e-5,
+                    1e-6,
+                    base_weight=base,
+                    respect_explicit_tol=True,
+                )
                 self.assertIsNotNone(finding)
                 with redirect_stdout(io.StringIO()) as out:
                     render(
@@ -577,6 +593,57 @@ class Numerical(unittest.TestCase):
             parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)),
         )
         self.assertIsNone(parsed["findings"][0]["metrics"]["update_ratio"])
+
+    def test_localized_half_applied_and_partial_tolerance_overrides(self):
+        for dtype in [torch.float16, torch.bfloat16, torch.float32, torch.float64]:
+            eps = torch.finfo(dtype).eps
+            w = torch.ones((10, 10), dtype=dtype)
+            a = torch.full((1, 10), 1.0, dtype=dtype)
+            b = torch.full((10, 1), 4.0 * eps, dtype=dtype)
+            delta = b.double() @ a.double()
+            expected = (w.double() + delta).to(dtype)
+            for count_bad in [1, 10, 20]:
+                with self.subTest(dtype=dtype, pct=count_bad):
+                    cand = expected.clone().view(-1)
+                    cand[:count_bad] = (
+                        (w.double() + 0.5 * delta).to(dtype).view(-1)[:count_bad]
+                    )
+                    cand = cand.view(10, 10)
+                    issues = _verify_values(
+                        {"w": w},
+                        {"w": ("a", "b")},
+                        {"w": w}.get,
+                        {"a": a, "b": b}.get,
+                        {"w": cand}.get,
+                        1.0,
+                        None,
+                        None,
+                    )
+                    self.assertEqual(len(issues), 1)
+                    self.assertEqual(issues[0].code, "values")
+                    self.assertEqual(issues[0].severity, "error")
+                    self.assertAlmostEqual(
+                        issues[0].metrics["underapplied_update_fraction"],
+                        count_bad / 100.0,
+                        places=4,
+                    )
+            # Supplying only ONE tolerance (atol=0 or rtol=0) must NOT disable delta checks.
+            b2 = torch.full((10, 1), 2.0 * eps, dtype=dtype)
+            for r_ov, a_ov in [(None, 0.0), (0.0, None)]:
+                with self.subTest(dtype=dtype, rtol=r_ov, atol=a_ov):
+                    skipped = _verify_values(
+                        {"w": w},
+                        {"w": ("a", "b")},
+                        {"w": w}.get,
+                        {"a": a, "b": b2}.get,
+                        {"w": w}.get,
+                        1.0,
+                        r_ov,
+                        a_ov,
+                    )
+                    self.assertEqual(len(skipped), 1)
+                    self.assertEqual(skipped[0].code, "values")
+                    self.assertEqual(skipped[0].severity, "error")
 
     def test_rectangular_merge(self):
         for dtype in [torch.float16, torch.bfloat16, torch.float32, torch.float64]:

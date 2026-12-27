@@ -127,3 +127,65 @@ class Runtime(unittest.TestCase):
             )
             leftover = verify_merge(base_dir, adapter_dir, bad_merged)
             self.assertTrue(any("leftover unmerged LoRA" in i.detail for i in leftover))
+
+    def test_12_shard_lru_eviction_and_cross_layout_merge(self):
+        import json
+
+        from safetensors.torch import save_file
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base_dir = root / "base_12"
+            merged_dir = root / "merged_12"
+            bad_dir = root / "bad_12"
+            adapter_path = root / "adapter.safetensors"
+            merged_single = root / "merged_single.safetensors"
+            for d in (base_dir, merged_dir, bad_dir):
+                d.mkdir()
+
+            base_map: dict[str, str] = {}
+            merged_map: dict[str, str] = {}
+            adapter_tensors: dict[str, torch.Tensor] = {}
+            single_tensors: dict[str, torch.Tensor] = {}
+
+            for i in range(12):
+                name = f"layer_{i}.weight"
+                fname = f"shard-{i:02d}.safetensors"
+                w = torch.eye(4, dtype=torch.float32) * (1.0 + i * 0.1)
+                a = torch.full((1, 4), 0.25, dtype=torch.float32)
+                b = torch.full((4, 1), 0.5, dtype=torch.float32)
+                mw = w + (b @ a)
+                save_file({name: w}, str(base_dir / fname))
+                save_file({name: mw}, str(merged_dir / fname))
+                # Corrupt only the final shard (shard 11) after LRU eviction past max_open=8.
+                save_file({name: w if i == 11 else mw}, str(bad_dir / fname))
+                base_map[name] = fname
+                merged_map[name] = fname
+                adapter_tensors[f"layer_{i}.lora_A.weight"] = a
+                adapter_tensors[f"layer_{i}.lora_B.weight"] = b
+                single_tensors[name] = mw
+
+            (base_dir / "model.safetensors.index.json").write_text(
+                json.dumps({"weight_map": base_map}), encoding="utf8"
+            )
+            (merged_dir / "model.safetensors.index.json").write_text(
+                json.dumps({"weight_map": merged_map}), encoding="utf8"
+            )
+            (bad_dir / "model.safetensors.index.json").write_text(
+                json.dumps({"weight_map": merged_map}), encoding="utf8"
+            )
+            save_file(adapter_tensors, str(adapter_path))
+            save_file(single_tensors, str(merged_single))
+
+            # 12-shard base -> 12-shard merged (valid)
+            self.assertEqual(
+                verify_merge(base_dir, adapter_path, merged_dir, scale=1.0), []
+            )
+            # 12-shard base -> single-file merged (valid)
+            self.assertEqual(
+                verify_merge(base_dir, adapter_path, merged_single, scale=1.0), []
+            )
+            # Corruption in final shard (shard 11) must be detected after LRU eviction.
+            bad = verify_merge(base_dir, adapter_path, bad_dir, scale=1.0)
+            self.assertEqual([f.tensor for f in bad], ["layer_11.weight"])
+            self.assertEqual(bad[0].code, "values")

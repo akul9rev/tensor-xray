@@ -230,3 +230,9 @@ Append the dated record before each handoff. Include failed experiments and corr
 - Added `~1.5 ULP` accumulation-order tolerance for FP32/FP64 inside `runtime._compare()` auto-mode anomaly checks (preventing false positives on reversed rank summation and FP64 intermediate accumulation while still catching deliberate `2 * eps` errors), and respected explicit non-zero `rtol`/`atol` overrides.
 - Added overflow-safe `_stable_norm()` (scaling by max abs entry in `float64`) and finite metric sanitization in `runtime.py`, plus `_sanitize_json()` + `json.dumps(..., allow_nan=False)` in `__main__.py` so huge finite FP32/FP64 values never emit non-standard `Infinity`/`NaN` JSON.
 - Added regression tests covering 20 reversed/FP64-accumulated FP32 merges, explicit tolerance overrides, and huge finite `1e30` FP32 / `1e250` FP64 strict JSON output.
+
+## 2026-12-27 / 26 / Final audit gaps (underapplied fraction, partial tolerance override, 12-shard LRU test)
+
+- Added `underapplied_update_fraction` in `runtime._compute_diff_metrics()`, `_format_metrics()`, and `under_mask` in `runtime._compare()` to catch 1–20% localized half-applied updates across FP16/BF16/FP32/FP64.
+- Added `respect_explicit_tol` parameter to `runtime._compare()` so `_verify_values()` only bypasses automatic anomaly checks when **both** `rtol` and `atol` are explicitly supplied (and at least one is non-zero). Supplying only `--atol 0` or only `--rtol 0` no longer silently disables anomaly detection.
+- Renamed `test_verify_load_float8_buffer_and_12_shard_lru_eviction` to `test_verify_load_float8_buffer_and_trillion_params` and added permanent `test_12_shard_lru_eviction_and_cross_layout_merge` in `tests/test_runtime.py` covering 12-shard→12-shard, 12-shard→single-file, and corrupted final shard 11 after LRU eviction.
