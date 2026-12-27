@@ -335,6 +335,58 @@ class Numerical(unittest.TestCase):
         self.assertEqual(issues[0].severity, "error")
         self.assertIn("expected update is zero", issues[0].detail)
 
+    def test_compare_does_not_mutate_inputs_and_reports_exact_metrics(self):
+        from tensor_xray.runtime import _compare
+
+        for dtype in [torch.float16, torch.bfloat16, torch.float32, torch.float64]:
+            with self.subTest(dtype=dtype):
+                base = torch.ones((2, 2), dtype=dtype)
+                expected = torch.full((2, 2), 2.0, dtype=dtype)
+                actual = torch.full((2, 2), 3.0, dtype=dtype)
+                base_orig = base.clone()
+                exp_orig = expected.clone()
+                act_orig = actual.clone()
+                finding = _compare("w", expected, actual, 1e-5, 1e-6, base_weight=base)
+                self.assertIsNotNone(finding)
+                self.assertTrue(torch.equal(base, base_orig))
+                self.assertTrue(torch.equal(expected, exp_orig))
+                self.assertTrue(torch.equal(actual, act_orig))
+                self.assertAlmostEqual(finding.metrics["max_abs_diff"], 1.0, places=4)
+                self.assertAlmostEqual(finding.metrics["max_rel_diff"], 0.5, places=4)
+                self.assertAlmostEqual(finding.metrics["update_ratio"], 2.0, places=4)
+
+    def test_partial_missing_updates_1_to_30_percent_caught(self):
+        for dtype in [torch.float16, torch.bfloat16, torch.float32]:
+            eps = torch.finfo(dtype).eps
+            w = torch.ones((10, 10), dtype=dtype)
+            # Uniform 2*eps update across every element (rank-1 outer product of ones).
+            a = torch.full((1, 10), 1.0, dtype=dtype)
+            b = torch.full((10, 1), 2.0 * eps, dtype=dtype)
+            expected = (w.float() + (b.float() @ a.float())).to(dtype)
+            for count_missing in [1, 5, 10, 20, 30]:
+                with self.subTest(dtype=dtype, missing_pct=count_missing):
+                    partial = expected.clone().view(-1)
+                    partial[:count_missing] = w.view(-1)[:count_missing]
+                    partial = partial.view(10, 10)
+                    issues = _verify_values(
+                        {"w": w},
+                        {"w": ("a", "b")},
+                        {"w": w}.get,
+                        {"a": a, "b": b}.get,
+                        {"w": partial}.get,
+                        1.0,
+                        None,
+                        None,
+                    )
+                    self.assertEqual(len(issues), 1)
+                    self.assertEqual(issues[0].code, "values")
+                    self.assertEqual(issues[0].severity, "error")
+                    self.assertAlmostEqual(
+                        issues[0].metrics["lost_update_fraction"],
+                        count_missing / 100.0,
+                        places=4,
+                    )
+
     def test_optimizer_orphan_and_duplicate_and_storage_alias(self):
         m = torch.nn.Linear(2, 2, bias=False)
         ghost = torch.nn.Parameter(torch.zeros(2, 2))

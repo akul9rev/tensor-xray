@@ -100,6 +100,12 @@ def _compute_diff_metrics(
                     / (exp_delta_norm * act_delta_norm)
                 )
                 metrics["update_cosine"] = round(max(-1.0, min(1.0, cosine)), 4)
+            exp_changed = exp_delta != 0
+            n_changed = int(exp_changed.sum().item())
+            if n_changed > 0:
+                n_lost = int((exp_changed & (act_delta == 0)).sum().item())
+                if n_lost > 0:
+                    metrics["lost_update_fraction"] = round(n_lost / n_changed, 4)
     return metrics
 
 
@@ -108,15 +114,17 @@ def _format_metrics(metrics: dict[str, int | float | str]) -> str:
     note = ""
     ratio = metrics.get("update_ratio")
     cosine = metrics.get("update_cosine")
+    lost = metrics.get("lost_update_fraction")
     if isinstance(cosine, (int, float)) and cosine < 0.0:
         note = " (update direction reversed)"
     elif isinstance(cosine, (int, float)) and cosine < 0.85:
         note = " (update direction disagrees with adapter)"
-    elif isinstance(ratio, (int, float)):
-        if ratio < 0.05:
-            note = " (merge appears skipped)"
-        elif abs(ratio - 1.0) > 0.15:
-            note = " (check LoRA scale / rsLoRA)"
+    elif isinstance(ratio, (int, float)) and ratio < 0.05:
+        note = " (merge appears skipped)"
+    elif isinstance(ratio, (int, float)) and abs(ratio - 1.0) > 0.15:
+        note = " (check LoRA scale / rsLoRA)"
+    elif isinstance(lost, (int, float)) and lost > 0.0:
+        note = " (partial update missing)"
     return ", ".join(parts) + note
 
 
@@ -229,18 +237,44 @@ def _compare(
                 f"Weight is identical to base despite representable update ({_format_metrics(metrics)})",
                 metrics=metrics,
             )
-        # Inspect the delta directly so small reversed/doubled/partial/spurious updates
-        # cannot hide inside tolerances scaled to the full base weight.
+        # Compute independent delta buffers (never mutate caller tensors when
+        # expected/actual are already FP32 or FP64).
         exp_f = expected.to(
             torch.float64 if expected.dtype == torch.float64 else torch.float32
         )
         act_f = actual_det.to(exp_f.dtype)
         base_f = base_dev.to(exp_f.dtype)
-        exp_delta = exp_f.sub_(base_f)
-        act_delta = act_f.sub_(base_f)
-        del base_f
+        exp_delta = exp_f - base_f
+        act_delta = act_f - base_f
+        del exp_f, act_f
         exp_norm = float(exp_delta.norm().item())
         act_norm = float(act_delta.norm().item())
+        exp_changed = exp_delta != 0
+        lost_mask = exp_changed & (act_delta == 0)
+        has_lost = bool(lost_mask.any().item())
+        unexplained_lost = has_lost
+        if (
+            has_lost
+            and allow_rounding_warning
+            and raw_delta_factory is not None
+            and expected.dtype in {torch.float16, torch.bfloat16}
+        ):
+            eps = torch.finfo(expected.dtype).eps
+            subnormal_step = float(
+                torch.nextafter(
+                    torch.tensor(0.0, dtype=expected.dtype),
+                    torch.tensor(1.0, dtype=expected.dtype),
+                ).item()
+            )
+            raw_d = raw_delta_factory().to(actual.device).to(torch.float32)
+            one_ulp = (base_f.abs() + raw_d.abs()) * eps + subnormal_step
+            explainable = (
+                raw_d.any().item()
+                and ((exp_delta.abs() <= one_ulp) | ~lost_mask).all().item()
+                and ((raw_d.abs() <= one_ulp) | ~lost_mask).all().item()
+            )
+            unexplained_lost = not bool(explainable)
+        del base_f
         if exp_norm > 0:
             ratio = act_norm / exp_norm
             cosine = (
@@ -248,7 +282,7 @@ def _compare(
                 if act_norm > 0
                 else 0.0
             )
-            bad_delta = cosine < 0.85 or abs(ratio - 1.0) > 0.15
+            bad_delta = cosine < 0.85 or abs(ratio - 1.0) > 0.15 or unexplained_lost
         else:
             bad_delta = act_norm > 0
         del exp_delta, act_delta
@@ -271,11 +305,12 @@ def _compare(
                         severity="warning",
                         metrics=metrics,
                     )
-            detail_msg = (
-                f"Unexpected change where expected update is zero ({_format_metrics(metrics)})"
-                if exp_norm == 0
-                else f"Merged update disagrees with expected LoRA delta ({_format_metrics(metrics)})"
-            )
+            if exp_norm == 0:
+                detail_msg = f"Unexpected change where expected update is zero ({_format_metrics(metrics)})"
+            elif unexplained_lost and has_lost:
+                detail_msg = f"Partial or missing LoRA update detected ({_format_metrics(metrics)})"
+            else:
+                detail_msg = f"Merged update disagrees with expected LoRA delta ({_format_metrics(metrics)})"
             return Finding("values", name, detail_msg, metrics=metrics)
     equal = (
         torch.allclose(actual.detach(), expected, rtol=rtol, atol=atol)

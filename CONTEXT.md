@@ -204,3 +204,10 @@ Append the dated record before each handoff. Include failed experiments and corr
 - Ran a live fault-injection `ThreadingHTTPServer` suite (`HEAD 405->GET`, `404`/`410`/`403`/`200`, relative redirects, redirect loops, `file://` redirect refusal, missing `Location`, 200 KB redirect body drain, `Connection: close` redirect, `503` retries on both file and index, chunked index, weak ETag, `Content-Range: bytes 0-7/*`, 8-byte file, dropped keep-alive socket, 12-thread concurrent stress with 0 errors).
 - Ran 160-trial randomized LoRA property fuzzing across `FP16`/`BF16`/`FP32`/`FP64`, rectangular shapes, `fan_in_fan_out`, native + FP32-accumulated merges (240 valid: 0 false positives, 5 rounding warnings; 632 broken skipped/reversed/doubled/half: 0 false negatives), plus single-element flips, transposed deltas, `0.75x`/`1.25x` scaling errors, and huge weight outliers.
 - Stripped surrounding whitespace from `HF_TOKEN` and rejected embedded CR/LF header-injection characters in `header._auth_headers()`.
+
+## 2026-12-27 / 22 / Final tester audit fixes (no-mutation deltas, partial lost_update_fraction, atomic socket detach)
+
+- Replaced in-place `exp_f.sub_(base_f)` / `act_f.sub_(base_f)` in `runtime._compare()` with out-of-place subtraction so FP32/FP64 caller tensors are never mutated and diagnostics (`max_rel_diff`, `update_ratio`) stay exact.
+- Added per-element `lost_update_fraction` detection in `runtime._compare()` with elementwise native-rounding filtering so unexplained 1–30% missing updates hard-fail across FP16, BF16, and FP32 while valid native rounding still passes/warns cleanly.
+- Made `_connection_scope()` detach tracked connections atomically inside `_pool_lock` via `_detach_all_pooled_locked()` and close them outside the lock, eliminating the overlapping-entry socket-close race.
+- Clarified `--strict` semantics in `README.md` and added regression tests for all three fixes.

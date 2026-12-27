@@ -206,14 +206,20 @@ def _close_pooled(key: tuple[str, str, int]) -> None:
         _close_conn(conn)
 
 
+def _detach_all_pooled_locked() -> list[http.client.HTTPConnection]:
+    """Detach all tracked connections while holding _pool_lock."""
+    conns = list(_tracked_conns)
+    _tracked_conns.clear()
+    for pool in _tracked_pools:
+        pool.clear()
+    _tracked_pools.clear()
+    return conns
+
+
 def _close_all_pooled() -> None:
     """Close all tracked keep-alive HTTP connections cleanly."""
     with _pool_lock:
-        conns = list(_tracked_conns)
-        _tracked_conns.clear()
-        for pool in _tracked_pools:
-            pool.clear()
-        _tracked_pools.clear()
+        conns = _detach_all_pooled_locked()
     for conn in conns:
         try:
             conn.close()
@@ -223,20 +229,23 @@ def _close_all_pooled() -> None:
 
 @contextmanager
 def _connection_scope() -> Iterator[None]:
-    """Reuse keep-alive connections across active calls; close once all callers finish."""
+    """Reuse keep-alive connections across active calls; detach atomically on exit."""
     global _active_scopes
     with _pool_lock:
         _active_scopes += 1
     try:
         yield
     finally:
-        should_close = False
+        conns: list[http.client.HTTPConnection] = []
         with _pool_lock:
             _active_scopes -= 1
             if _active_scopes == 0:
-                should_close = True
-        if should_close:
-            _close_all_pooled()
+                conns = _detach_all_pooled_locked()
+        for conn in conns:
+            try:
+                conn.close()
+            except OSError:
+                pass
 
 
 def _pooled_request(

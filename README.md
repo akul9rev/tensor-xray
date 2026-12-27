@@ -155,6 +155,8 @@ Global flags: `--json` (accepted before **or** after any subcommand) and `--vers
 
 **Exit codes:** `0` = ok (or warnings only, unless `--strict`), `1` = errors, structural differences, or warnings under `--strict`, `2` = invalid input or I/O error.
 
+Note: `--strict` promotes warnings to exit code `1`; it does not enable exact zero-tolerance numerical comparisons (pass `--rtol 0 --atol 0` for exact matching).
+
 ---
 
 ## CI/CD Gate Example (GitHub Actions)

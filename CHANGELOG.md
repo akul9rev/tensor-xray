@@ -40,6 +40,10 @@ All notable changes to Tensor X-Ray are documented in this file.
 - Fixed concurrent `_connection_scope()` socket cleanup race, bounded redirect/error body drains (64 KiB), evicted `Connection: close` sockets from pool, and closed remote `adapter_config.json` keep-alive sockets deterministically.
 - Rejected `.`/`..` traversal segments in `hf:` shorthand while preserving `/` in branch refs (e.g. `refs/heads/main`).
 - Added consistent transient retries on remote index JSON reads and validated `--limit >= 0` / `--workers >= 1`.
+- Fixed in-place `sub_()` mutation of FP32/FP64 comparison tensors in `runtime._compare()`, restoring exact `max_rel_diff` and `update_ratio` diagnostics.
+- Added per-element `lost_update_fraction` detection to catch 1–30% partial missing LoRA updates even when aggregate `cosine`/`ratio` pass.
+- Made `_connection_scope()` detach tracked HTTP connections atomically under `_pool_lock` before closing outside the lock.
+- Clarified in `README.md` that `--strict` promotes warnings to exit code 1 (does not enable exact zero tolerance).
 
 ## 0.1.0a3
 - Added tolerance/scale validation, interrupted-response CLI handling, `benchmark.py`, `MANIFEST.in`, and `release_check.py`.

@@ -545,17 +545,44 @@ class ConfigAndDiagnostics(unittest.TestCase):
         self.assertFalse(cfg.matches_target("", "q_proj"))
 
     def test_connection_scope_reference_counted(self):
-        from tensor_xray.header import _connection_scope
+        from unittest.mock import Mock
+
+        import tensor_xray.header as hdr
 
         closed = []
         with (
             patch(
-                "tensor_xray.header._close_all_pooled",
-                side_effect=lambda: closed.append(1),
+                "tensor_xray.header._detach_all_pooled_locked",
+                side_effect=lambda: closed.append(1) or [],
             ),
-            _connection_scope(),
+            hdr._connection_scope(),
         ):
-            with _connection_scope():
+            with hdr._connection_scope():
                 pass
             self.assertEqual(closed, [])
         self.assertEqual(closed, [1])
+
+        # Deterministic overlapping-entry test: connection registered after scope 2
+        # enters must NEVER be closed when scope 1 exits (atomic detach under lock).
+        conn2 = Mock()
+        entered = hdr.threading.Event()
+        release_s2 = hdr.threading.Event()
+
+        def scope2():
+            with hdr._connection_scope():
+                with hdr._pool_lock:
+                    hdr._tracked_conns.add(conn2)
+                entered.set()
+                release_s2.wait(timeout=5)
+                # Must still be open while scope 2 is active.
+                conn2.close.assert_not_called()
+
+        with hdr._connection_scope():
+            t = hdr.threading.Thread(target=scope2)
+            t.start()
+            self.assertTrue(entered.wait(timeout=5))
+        # Scope 1 has exited, scope 2 is still active -> conn2 must NOT be closed.
+        conn2.close.assert_not_called()
+        release_s2.set()
+        t.join(timeout=5)
+        conn2.close.assert_called_once()
