@@ -218,3 +218,9 @@ Append the dated record before each handoff. Include failed experiments and corr
 - Updated `header._resolve_hf_url()` to report actionable messages for HTTP `401` (auth required / `HF_TOKEN`), `403` (access denied), and `429`/`5xx` (temporarily unavailable) instead of falling through to "No Safetensors file found".
 - Added helpful `pip install "tensor-xray[verify]"` guidance when `verify_merge()` is invoked without optional verification dependencies.
 - Explicitly documented approximate vs. exact (`--rtol 0 --atol 0`) verification behavior in `README.md`.
+
+## 2026-12-27 / 24 / Real >8-shard LRU, multi-layer PEFT, subprocess CLI, and FP8 probes
+
+- Tested 12-shard→12-shard and 12-shard→single-file `verify_merge()` (exercising `_CheckpointReader` LRU eviction past `max_open=8`), multi-layer PEFT with `rank_pattern`/`alpha_pattern`/`rsLoRA`/`missing_target_module`/`modules_to_save`, `weight_norm`, special Safetensors dtypes (`empty`, `scalar`, `U8`, `I32`, `BOOL`, `F8_E4M3`), real `gzip` config rejection, `HEAD 302->200`, and Unicode subprocess CLI cleanliness (`stderr == ''`, valid JSON).
+- Fixed `verify_load()` crashing with `NotImplementedError` on FP8 tensors (`torch.isfinite` not implemented for `float8_*`) by checking finiteness/tolerances via `float32` and exact equality via `uint8` view.
+- Added trillion-parameter (`T`) formatting in `__main__._fmt_params()`.

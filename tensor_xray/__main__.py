@@ -41,6 +41,8 @@ def _fmt_bytes(n: int) -> str:
 
 
 def _fmt_params(n: int) -> str:
+    if n >= 1_000_000_000_000:
+        return f"{n / 1_000_000_000_000:.2f}T"
     if n >= 1_000_000_000:
         return f"{n / 1_000_000_000:.2f}B"
     if n >= 1_000_000:

@@ -47,6 +47,8 @@ All notable changes to Tensor X-Ray are documented in this file.
 - Added per-element `reversed_update_fraction`, `overapplied_update_fraction`, and `unexpected_update_fraction` checks to catch 1–10% localized doubled/reversed/unexpected updates, with explicit README note on approximate vs. exact (`--rtol 0 --atol 0`) mode.
 - Improved Hugging Face shorthand error messages for HTTP `401`, `403`, and `429`/`5xx` (distinguishing auth/access/outage from missing checkpoints).
 - Added friendly installation guidance (`pip install "tensor-xray[verify]"`) when optional verification dependencies are missing.
+- Fixed `verify_load()` crashing with `NotImplementedError` on PyTorch FP8 tensors (e.g., `float8_e4m3fn`) by checking finiteness and diffs via `float32`/`uint8`.
+- Added trillion-parameter (`T`) formatting in CLI `_fmt_params()`.
 
 ## 0.1.0a3
 - Added tolerance/scale validation, interrupted-response CLI handling, `benchmark.py`, `MANIFEST.in`, and `release_check.py`.

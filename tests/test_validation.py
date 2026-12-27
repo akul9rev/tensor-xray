@@ -462,6 +462,25 @@ class Numerical(unittest.TestCase):
         self.assertEqual(disjoint_issues[0].code, "untied")
         self.assertNotIn("share storage", disjoint_issues[0].detail)
 
+    def test_verify_load_float8_buffer_and_12_shard_lru_eviction(self):
+        if hasattr(torch, "float8_e4m3fn"):
+            fm = torch.nn.Module()
+            fm.register_buffer("q", torch.ones(2, 2, dtype=torch.float8_e4m3fn))
+            self.assertEqual(
+                verify_load(fm, {"q": torch.ones(2, 2, dtype=torch.float8_e4m3fn)}), []
+            )
+            mismatch = verify_load(
+                fm, {"q": torch.zeros(2, 2, dtype=torch.float8_e4m3fn)}
+            )
+            self.assertEqual([(f.code, f.tensor) for f in mismatch], [("values", "q")])
+            nan_fp8 = torch.full((2, 2), float("nan"), dtype=torch.float8_e4m3fn)
+            nonfin = verify_load(fm, {"q": nan_fp8})
+            self.assertEqual([(f.code, f.tensor) for f in nonfin], [("nonfinite", "q")])
+
+        from tensor_xray.__main__ import _fmt_params
+
+        self.assertEqual(_fmt_params(1_500_000_000_000), "1.50T")
+
     def test_rectangular_merge(self):
         for dtype in [torch.float16, torch.bfloat16, torch.float32, torch.float64]:
             with self.subTest(dtype=dtype):

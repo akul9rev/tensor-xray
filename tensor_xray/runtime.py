@@ -236,10 +236,15 @@ def _compare(
     if actual.is_meta or expected.is_meta:
         return Finding("meta", name, "Tensor has no materialized values")
     expected = expected.detach().to(actual.device)
-    if (
-        not torch.isfinite(actual).all().item()
-        or not torch.isfinite(expected).all().item()
-    ):
+    actual_det = actual.detach()
+    is_fp8 = expected.is_floating_point() and expected.element_size() == 1
+    if is_fp8:
+        fin_actual = torch.isfinite(actual_det.to(torch.float32)).all().item()
+        fin_expected = torch.isfinite(expected.to(torch.float32)).all().item()
+    else:
+        fin_actual = torch.isfinite(actual_det).all().item()
+        fin_expected = torch.isfinite(expected).all().item()
+    if not fin_actual or not fin_expected:
         return Finding("nonfinite", name, "Found NaN or infinity")
     if base_weight is not None:
         base_dev = base_weight.detach().to(actual.device)
@@ -359,15 +364,28 @@ def _compare(
             else:
                 detail_msg = f"Merged update disagrees with expected LoRA delta ({_format_metrics(metrics)})"
             return Finding("values", name, detail_msg, metrics=metrics)
-    equal = (
-        torch.allclose(actual.detach(), expected, rtol=rtol, atol=atol)
-        if (rtol or atol) and (expected.is_floating_point() or expected.is_complex())
-        else torch.equal(actual.detach(), expected)
-    )
+    if is_fp8:
+        equal = (
+            torch.allclose(
+                actual_det.to(torch.float32),
+                expected.to(torch.float32),
+                rtol=rtol,
+                atol=atol,
+            )
+            if (rtol or atol)
+            else torch.equal(actual_det.view(torch.uint8), expected.view(torch.uint8))
+        )
+    else:
+        equal = (
+            torch.allclose(actual_det, expected, rtol=rtol, atol=atol)
+            if (rtol or atol)
+            and (expected.is_floating_point() or expected.is_complex())
+            else torch.equal(actual_det, expected)
+        )
     if not equal:
         metrics = _compute_diff_metrics(
-            expected,
-            actual.detach(),
+            expected.to(torch.float32) if is_fp8 else expected,
+            actual_det.to(torch.float32) if is_fp8 else actual_det,
             rtol,
             atol,
             base_weight=base_weight.to(actual.device)
