@@ -204,9 +204,9 @@ Remote snapshot recorded in `CONTEXT.md` (25 Dec 2026): `google-bert/bert-base-u
 - Supports Safetensors and `.safetensors.index.json` only (no GGUF, ONNX, pickle, or PyTorch DCP).
 - Does **not** execute model code or deserialize pickles during inspection.
 - Structural `lora` / `diff` passes **cannot** prove training quality, identical base weights across same-shaped checkpoints (e.g., Base vs. Instruct), or non-zero trained updates.
-- Merge checks verify linear PEFT `lora_A`/`lora_B` weights. DoRA magnitude vectors, Diffusers `lora_down`/`lora_up`, and quantized merge math are intentionally refused with clear explanations instead of guessing.
-- Memory estimates are rough parameter-count lower bounds (exclude KV cache, activations, and runtime allocator overhead).
-- Default merge tolerances are approximate and dtype-aware (catching common missing, reversed, doubled, scaled, and localized errors while permitting minor low-precision rounding). Pass `--rtol 0 --atol 0` for exact elementwise verification.
+- Merge checks verify linear PEFT `lora_A`/`lora_B` weights in dense floating-point (`F16`/`BF16`/`F32`/`F64`). `verify_load()` additionally checks FP8 tensors for finiteness and equality. DoRA magnitude vectors, Diffusers `lora_down`/`lora_up`, and quantized merge math are intentionally refused with clear explanations instead of guessing.
+- Memory estimates are rough parameter-count lower bounds (exclude KV cache, activations, and runtime allocator overhead). Metadata header inspection uses minimal memory, while numerical `verify_merge()` allocates temporary `float32`/`float64` diagnostic buffers proportional to each checked layer.
+- Default merge tolerances are approximate and dtype-aware (catching common missing, reversed, doubled, scaled, and localized errors while permitting minor low-precision rounding; differences around `1 * eps` can be indistinguishable from native rounding). Pass `--rtol 0 --atol 0` for exact elementwise verification (note that exact mode may reject legitimate alternative accumulation orders).
 - Pre-release alpha (`0.1.0a4`). Only inspect trusted URLs.
 
 ---
