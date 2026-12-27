@@ -18,28 +18,39 @@ from tensor_xray.header import _DRAIN_LIMIT, _drain_and_close
 
 class Security(unittest.TestCase):
     def test_redos_patterns_rejected_and_valid_peft_regex_allowed(self):
-        for bad in ["(a+)+$", "(a*)*$", "(.*a){20}", "a" * 300, r"x{101}"]:
+        for bad in [
+            "(a+)+$",
+            "(a*)*$",
+            "(a|a?)+$",
+            "(a|aa)+$",
+            "((a)+)+$",
+            "(.*a){20}",
+            "a" * 300,
+            r"x{101}",
+        ]:
             with self.subTest(bad=bad):
                 self.assertFalse(_is_safe_regex(bad))
         for good in [
             r".*layers\.\d+\.self_attn\.q_proj",
             r"decoder\.layers\.[0-9]+\.fc1",
             r"(q_proj|v_proj)",
+            r"layers\.(?:0|1|2)\.q_proj",
             "q_proj",
         ]:
             with self.subTest(good=good):
                 self.assertTrue(_is_safe_regex(good))
 
         # Direct AdapterConfig bypass also skips unsafe regexes without hanging CPU.
-        cfg = AdapterConfig(rank_pattern={"(a+)+$": 4})
-        t0 = time.perf_counter()
-        self.assertIsNone(cfg.expected_rank("a" * 40 + "!"))
-        self.assertLess(time.perf_counter() - t0, 0.2)
+        for bad_pat in ["(a+)+$", "(a|a?)+$", "(a|aa)+$"]:
+            cfg = AdapterConfig(rank_pattern={bad_pat: 4})
+            t0 = time.perf_counter()
+            self.assertIsNone(cfg.expected_rank("a" * 40 + "!"))
+            self.assertLess(time.perf_counter() - t0, 0.2)
 
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "adapter_config.json"
             p.write_text(
-                json.dumps({"r": 8, "lora_alpha": 16, "rank_pattern": {"(a+)+$": 4}}),
+                json.dumps({"r": 8, "lora_alpha": 16, "rank_pattern": {"(a|a?)+$": 4}}),
                 encoding="utf8",
             )
             with self.assertRaisesRegex(ValueError, "unsafe regex"):
@@ -92,7 +103,7 @@ class Security(unittest.TestCase):
             close_mock.assert_not_called()
 
     def test_auth_token_never_leaks_to_lookalike_or_http(self):
-        from tensor_xray.header import _auth_headers
+        from tensor_xray.header import _abort_response, _auth_headers, is_url
 
         with patch.dict("os.environ", {"HF_TOKEN": "dummy_test_token"}, clear=False):
             self.assertNotIn(
@@ -105,9 +116,19 @@ class Security(unittest.TestCase):
                     "http://huggingface.co/org/repo/resolve/main/m.safetensors"
                 ),
             )
+            injected = "https://huggingface.co/org/repo/resolve/main/m.safetensors\r\nX-Inject: 1"
+            self.assertFalse(is_url(injected))
+            self.assertNotIn("Authorization", _auth_headers(injected))
             self.assertIn(
                 "Authorization",
                 _auth_headers(
                     "https://huggingface.co/org/repo/resolve/main/m.safetensors"
                 ),
             )
+
+        resp = Mock()
+        resp._txray_pool_key = ("https", "example.org", 443)
+        with patch("tensor_xray.header._close_pooled") as close_mock:
+            _abort_response(resp)
+            resp.close.assert_called_once()
+            close_mock.assert_called_once_with(("https", "example.org", 443))

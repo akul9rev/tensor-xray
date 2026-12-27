@@ -13,6 +13,7 @@ from urllib.parse import urljoin
 
 from .header import (
     LIMIT,
+    _abort_response,
     _connection_scope,
     _content_encoding,
     _fetch_with_retry,
@@ -24,24 +25,77 @@ from .header import (
 )
 
 _MAX_PATTERN_LEN = 256
-# Reject classic ReDoS constructs: quantified groups containing an inner quantifier
-# (e.g. "(a+)+", "(a*)*", "(a|aa)+", "(.+)+") or very large repetition counts.
-_NESTED_QUANTIFIER_RE = re.compile(
-    r"\([^)]*(?:[+*]|\{\d+,?\d*\})[^)]*\)(?:[+*?]|\{\d+,?\d*\})"
-)
+_MAX_PATTERN_ENTRIES = 4096
 _LARGE_REPEAT_RE = re.compile(r"\{\s*(\d+)(?:\s*,\s*(\d*))?\s*\}")
 
 
-def _is_safe_regex(pattern: str) -> bool:
-    if len(pattern) > _MAX_PATTERN_LEN:
+def _is_quantifier_start(pattern: str, idx: int) -> bool:
+    if idx >= len(pattern):
         return False
-    if _NESTED_QUANTIFIER_RE.search(pattern):
+    ch = pattern[idx]
+    if ch in {"+", "*"}:
+        return True
+    if ch == "{":
+        return _LARGE_REPEAT_RE.match(pattern, idx) is not None
+    return False
+
+
+def _is_safe_regex(pattern: str) -> bool:
+    """Screen regex patterns against classic ReDoS constructs (nested quantifiers, quantified alternation, huge repeats)."""
+    if len(pattern) > _MAX_PATTERN_LEN:
         return False
     for match in _LARGE_REPEAT_RE.finditer(pattern):
         lo = int(match[1])
         hi = int(match[2]) if match[2] else lo
         if lo > 100 or hi > 100:
             return False
+    # Parse parentheses respecting escapes and character classes to catch nested
+    # groups, alternation, or inner quantifiers inside ANY quantified group
+    # (e.g. "(a|a?)+", "(a|aa)+", "((a)+)+", "(.*)+").
+    stack: list[dict[str, bool]] = []
+    in_class = False
+    i = 0
+    n = len(pattern)
+    while i < n:
+        ch = pattern[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if in_class:
+            if ch == "]":
+                in_class = False
+            i += 1
+            continue
+        if ch == "[":
+            in_class = True
+            i += 1
+            continue
+        if ch == "(":
+            if stack:
+                stack[-1]["has_group"] = True
+            stack.append({"has_quant": False, "has_alt": False, "has_group": False})
+            i += 1
+            continue
+        if ch == ")":
+            if stack:
+                info = stack.pop()
+                if _is_quantifier_start(pattern, i + 1):
+                    if info["has_quant"] or info["has_alt"] or info["has_group"]:
+                        return False
+                    if stack:
+                        stack[-1]["has_quant"] = True
+                elif info["has_quant"] and stack:
+                    stack[-1]["has_quant"] = True
+            i += 1
+            continue
+        if stack:
+            if ch == "|":
+                stack[-1]["has_alt"] = True
+            elif ch in {"+", "*", "?"} or (
+                ch == "{" and _LARGE_REPEAT_RE.match(pattern, i) is not None
+            ):
+                stack[-1]["has_quant"] = True
+        i += 1
     return True
 
 
@@ -85,7 +139,9 @@ class AdapterConfig:
             if not _is_safe_regex(pattern):
                 continue
             try:
-                if re.fullmatch(pattern, clean) or re.fullmatch(
+                if re.fullmatch(pattern, clean):
+                    return value
+                if not pattern.startswith(("^", ".*")) and re.fullmatch(
                     rf".*\.{pattern}", clean
                 ):
                     return value
@@ -199,6 +255,10 @@ def _parse_config_dict(data: Any) -> AdapterConfig:
             raise ValueError(
                 "adapter_config.json field 'rank_pattern' must be a JSON object"
             )
+        if len(raw_rank_pattern) > _MAX_PATTERN_ENTRIES:
+            raise ValueError(
+                f"adapter_config.json field 'rank_pattern' exceeds {_MAX_PATTERN_ENTRIES} entries"
+            )
         for k, v in raw_rank_pattern.items():
             if not isinstance(v, int) or isinstance(v, bool) or v <= 0:
                 raise ValueError(
@@ -212,6 +272,10 @@ def _parse_config_dict(data: Any) -> AdapterConfig:
         if not isinstance(raw_alpha_pattern, dict):
             raise ValueError(
                 "adapter_config.json field 'alpha_pattern' must be a JSON object"
+            )
+        if len(raw_alpha_pattern) > _MAX_PATTERN_ENTRIES:
+            raise ValueError(
+                f"adapter_config.json field 'alpha_pattern' exceeds {_MAX_PATTERN_ENTRIES} entries"
             )
         for k, v in raw_alpha_pattern.items():
             if (
@@ -252,6 +316,7 @@ def load_adapter_config(source: str | Path) -> AdapterConfig:
             status, headers, resp = _fetch_with_retry(
                 text, {"Accept-Encoding": "identity"}
             )
+            completed = False
             try:
                 if status != 200:
                     raise HTTPError(
@@ -264,8 +329,12 @@ def load_adapter_config(source: str | Path) -> AdapterConfig:
                 if _content_encoding(headers) != "identity":
                     raise ValueError(f"Expected uncompressed 200 response for {text!r}")
                 raw = resp.read(LIMIT + 1)
+                completed = len(raw) <= LIMIT
             finally:
-                resp.close()
+                if completed:
+                    resp.close()
+                else:
+                    _abort_response(resp)
         else:
             path = Path(text)
             if path.is_dir():

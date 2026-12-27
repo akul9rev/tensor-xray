@@ -118,9 +118,13 @@ class Header:
 
 
 def is_url(path: str | Path) -> bool:
-    """Return True if path uses an HTTP or HTTPS URL scheme (case-insensitive)."""
+    """Return True if path uses an HTTP or HTTPS URL scheme without control characters."""
     text = str(path)
-    if not text or text != text.strip():
+    if (
+        not text
+        or text != text.strip()
+        or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text)
+    ):
         return False
     scheme = urlsplit(text).scheme.lower()
     return scheme in {"http", "https"}
@@ -167,6 +171,8 @@ def _natural(x: Any) -> bool:
 
 def _auth_headers(url: str) -> dict[str, str]:
     headers = {"User-Agent": USER_AGENT}
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in url):
+        return headers
     parts = urlsplit(url)
     scheme = parts.scheme.lower()
     host = (parts.hostname or "").lower()
@@ -246,6 +252,16 @@ def _connection_scope() -> Iterator[None]:
                 conn.close()
             except OSError:
                 pass
+
+
+def _abort_response(resp: Any) -> None:
+    """Close an unread/failed response and evict its pooled keep-alive socket."""
+    pool_key = getattr(resp, "_txray_pool_key", None)
+    try:
+        resp.close()
+    finally:
+        if pool_key is not None:
+            _close_pooled(pool_key)
 
 
 def _drain_and_close(resp: Any, *, key: tuple[str, str, int] | None = None) -> None:
@@ -389,6 +405,7 @@ def _range(
     if tag and not tag.startswith("W/"):
         headers["If-Match"] = tag
     status, resp_headers, response = _fetch_with_retry(url, headers)
+    completed = False
     try:
         content_range = str(resp_headers.get("Content-Range", "")).strip()
         match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", content_range)
@@ -406,9 +423,13 @@ def _range(
         body = response.read(end - start + 2)
         if len(body) != end - start + 1:
             raise ValueError("Range length mismatch")
+        completed = True
         return body, int(match[3]), resp_headers.get("ETag")
     finally:
-        response.close()
+        if completed:
+            response.close()
+        else:
+            _abort_response(response)
 
 
 def _probe_url_status(url: str) -> int:

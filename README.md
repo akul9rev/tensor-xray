@@ -3,20 +3,20 @@
 **Catch incompatible LoRA adapters, silent merge bugs, and broken PyTorch reloads — before you download gigabytes or waste a training run.**
 
 [![CPU tests](https://github.com/akul9rev/tensor-xray/actions/workflows/tests.yml/badge.svg)](https://github.com/akul9rev/tensor-xray/actions/workflows/tests.yml)
-[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Status: Alpha](https://img.shields.io/badge/status-0.1.0a4-orange.svg)](CHANGELOG.md)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://github.com/akul9rev/tensor-xray/blob/main/pyproject.toml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](https://github.com/akul9rev/tensor-xray/blob/main/LICENSE)
+[![Status: Alpha](https://img.shields.io/badge/status-0.1.0a4-orange.svg)](https://github.com/akul9rev/tensor-xray/blob/main/CHANGELOG.md)
 
 Tensor X-Ray connects **zero-dependency Safetensors header inspection** with **config-aware LoRA preflight**, **dtype-aware sharded merge verification**, and **live PyTorch reload/optimizer auditing** — all behind one scriptable CLI (`txray`) and typed Python API.
 
 ![Tensor X-Ray CLI demo showing remote Qwen2.5-7B-Instruct header inspection, LoRA preflight, and skipped vs. valid merge verification](https://raw.githubusercontent.com/akul9rev/tensor-xray/main/assets/demo.gif)
 
-```mermaid
-flowchart LR
-    A["Local file, directory, URL,\nor hf:org/repo@rev"] --> B["txray inspect\n(stdlib HTTP ranges + keep-alive)"]
-    B --> C["txray lora\n(+ adapter_config.json checks)"]
-    C --> D["txray merge\n(sharded, ULP/rounding-aware)"]
-    D --> E["verify_load()\n(tied weights + optimizer refs)"]
+```text
+Local / URL / hf:org/repo@rev
+   ──► txray inspect   (stdlib HTTP range requests + keep-alive)
+   ──► txray lora      (+ adapter_config.json checks)
+   ──► txray merge     (sharded, ULP / rounding-aware)
+   ──► verify_load()   (tied weights + optimizer refs)
 ```
 
 ---
@@ -213,5 +213,5 @@ Remote snapshot recorded in `CONTEXT.md` (25 Dec 2026): `google-bert/bert-base-u
 
 ## Contributing & Documentation
 
-- [CHANGELOG.md](CHANGELOG.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) · [CONTEXT.md](CONTEXT.md)
-- License: [MIT](LICENSE)
+- [CHANGELOG.md](https://github.com/akul9rev/tensor-xray/blob/main/CHANGELOG.md) · [CONTRIBUTING.md](https://github.com/akul9rev/tensor-xray/blob/main/CONTRIBUTING.md) · [SECURITY.md](https://github.com/akul9rev/tensor-xray/blob/main/SECURITY.md) · [CONTEXT.md](https://github.com/akul9rev/tensor-xray/blob/main/CONTEXT.md)
+- License: [MIT](https://github.com/akul9rev/tensor-xray/blob/main/LICENSE)

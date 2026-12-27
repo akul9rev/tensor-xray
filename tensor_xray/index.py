@@ -13,6 +13,7 @@ from .header import (
     LIMIT,
     Header,
     Tensor,
+    _abort_response,
     _auth_headers,
     _content_encoding,
     _fetch_with_retry,
@@ -41,12 +42,17 @@ def _read_index(source: str, remote: bool) -> tuple[dict[str, str], int]:
             status, resp_headers, response = _fetch_with_retry(
                 source, headers, timeout=15
             )
+            completed = False
             try:
                 if status != 200 or _content_encoding(resp_headers) != "identity":
                     raise ValueError("Expected an uncompressed index response")
                 raw = response.read(LIMIT + 1)
+                completed = len(raw) <= LIMIT
             finally:
-                response.close()
+                if completed:
+                    response.close()
+                else:
+                    _abort_response(response)
     else:
         with Path(source).open("rb") as stream:
             raw = stream.read(LIMIT + 1)
