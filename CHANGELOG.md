@@ -2,7 +2,16 @@
 
 All notable changes to Tensor X-Ray are documented in this file.
 
-## 0.1.0a5 (release candidate)
+## 0.1.0a6 (release candidate)
+
+### Fixed
+- **P1 — PEFT layer-selection compatibility:** Updated `AdapterConfig._layer_selected_status()` to match PEFT `check_target_module_exists()` semantics: treats empty `layers_to_transform=[]` as unrestricted, matches custom container names (e.g., `stages.0.proj`) when `layers_pattern` is omitted, and reports `inconclusive_coverage` warnings when layer indices cannot be determined.
+- **P2 — Bidirectional target coverage:** `checks._plan_merge()` now validates saved LoRA pairs against `exclude_modules` and `layers_to_transform` in both directions, emitting `unexpected_target_layer` warnings for contradicting updates (exit `1` under `--strict`) while preserving intentional partial training and exact `target_modules` overrides.
+- **P2 — Lazy tied parameters:** Guarded `verify_load()` tied-weight diagnostics with `_is_lazy_tensor()` before inspecting `.shape` or storage, eliminating `RuntimeError` on uninitialized `LazyLinear`/`UninitializedParameter` pairs.
+- **P2 — Sparse tied parameters:** Guarded `.data_ptr()` in `verify_load()` tied-weight diagnostics behind `layout == torch.strided`, returning a structured `untied` note instead of `RuntimeError`.
+- **P3 — Empty & meta storage-sharing diagnostics:** Stopped reporting `"tensors share storage"` for zero-element or meta-device tensors (requires `numel() > 0` and non-zero matching `data_ptr()` on materialized strided tensors).
+
+## 0.1.0a5 (2026-12-28)
 
 ### Fixed
 - **P0 — PEFT pattern precedence:** Updated `AdapterConfig._lookup_pattern()` to match PEFT 0.15.2 `get_pattern_key()` first-match insertion order instead of prioritizing exact matches over earlier patterns (fixes overlapping `alpha_pattern`/`rank_pattern` approving doubled merges and rejecting valid merges).

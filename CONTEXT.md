@@ -271,3 +271,11 @@ Append the dated record before each handoff. Include failed experiments and corr
 - Added `exclude_modules`, `layers_to_transform`, and `layers_pattern` support in `config.py` + `AdapterConfig.expects_lora_module()` and per-layer `missing_target_layer` warnings in `checks._plan_merge()` (respecting intentional partial layer selections and avoiding false positives on `"all-linear"`).
 - Guarded `runtime._compare()` with `torch.nn.parameter.is_lazy()` before `.shape` access to handle `LazyLinear`, `LazyBatchNorm1d`, and uninitialized checkpoint parameters cleanly (`uninitialized` finding).
 - Added regression tests covering missing all LoRA pairs, missing individual layers (list + regex), intentional `layers_to_transform`/`exclude_modules`, JSON + text CLI default/`--strict` exit codes, and lazy PyTorch modules.
+
+## 2026-12-28 / 32 / 0.1.0a6 release candidate (post-deployment audit fixes)
+
+- Aligned `AdapterConfig._layer_selected_status()` with PEFT `check_target_module_exists()`: empty `layers_to_transform` is unrestricted, unspecified `layers_pattern` matches any container segment (incl. top-level `stages.0.proj`), and undeterminable layer indices return `None` (`inconclusive_coverage`).
+- Added bidirectional coverage validation in `checks._plan_merge()` reporting `unexpected_target_layer` warnings when saved LoRA pairs contradict `exclude_modules` or `layers_to_transform`.
+- Guarded `verify_load()` tied-weight diagnostics against lazy parameters, meta-device tensors, nested tensors, non-strided/sparse layouts, and zero-element tensors (fixing `RuntimeError` crashes and spurious `"share storage"` notes).
+- Added permanent regression tests in `tests/test_config_and_lora.py` and `tests/test_validation.py` covering custom containers, empty layer selection, bidirectional contradictions, JSON/text CLI exit codes, and ordinary/lazy/sparse/empty/meta/aliased tied parameters.
+- Bumped version to `0.1.0a6` (leaving published `0.1.0a5` untouched).

@@ -253,8 +253,16 @@ class AdapterConfig:
         except re.error:
             return False
 
-    def _layer_selected(self, module: str) -> bool:
+    def is_excluded_module(self, module: str) -> bool:
+        """Return True when module matches exclude_modules."""
+        return self._matches_module_spec(self.exclude_modules, module)
+
+    def _layer_selected_status(self, module: str) -> bool | None:
+        """Return True if selected, False if excluded by layer index, None if inconclusive."""
         if self.layers_to_transform is None:
+            return True
+        if isinstance(self.layers_to_transform, tuple) and not self.layers_to_transform:
+            # PEFT treats an empty layers_to_transform list as unrestricted.
             return True
         selected = (
             {self.layers_to_transform}
@@ -262,31 +270,56 @@ class AdapterConfig:
             else set(self.layers_to_transform)
         )
         clean = module.removeprefix("base_model.model.")
+        key = clean + "."
+        has_explicit_pattern = bool(
+            (isinstance(self.layers_pattern, tuple) and self.layers_pattern)
+            or (isinstance(self.layers_pattern, str) and self.layers_pattern)
+        )
+        if not has_explicit_pattern:
+            # Match PEFT's fallback: any single container segment before .<index>. (incl. top-level stages.0.proj).
+            m = re.search(r"(?:^|\.)[^.]+\.(\d+)\.", key)
+            if m is None:
+                return None
+            return int(m[1]) in selected
         patterns = (
             self.layers_pattern
             if isinstance(self.layers_pattern, tuple)
             else (self.layers_pattern,)
-            if isinstance(self.layers_pattern, str) and self.layers_pattern
-            else ("layers", "layer", "h", "blocks", "block")
+            if isinstance(self.layers_pattern, str)
+            else ()
         )
         for pat in patterns:
             if not pat:
                 continue
-            m = re.search(rf"(?:^|\.){re.escape(pat)}\.(\d+)(?:\.|$)", clean)
+            m = re.search(rf"(?:^|\.){re.escape(pat)}\.(\d+)\.", key)
             if m is not None:
                 return int(m[1]) in selected
-        # Cannot determine layer index when layers_to_transform is set; avoid guessing.
-        return False
+        return None
 
-    def expects_lora_module(self, module: str) -> bool:
-        """Return True when concrete target_modules/layers/exclude settings expect LoRA on module."""
+    def _layer_selected(self, module: str) -> bool:
+        return self._layer_selected_status(module) is True
+
+    def is_exact_target_module(self, module: str) -> bool:
+        if not isinstance(self.target_modules, tuple):
+            return False
+        clean = module.removeprefix("base_model.model.")
+        return clean in self.target_modules or module in self.target_modules
+
+    def lora_coverage_status(self, module: str) -> bool | None:
+        """Return True if LoRA is expected, False if not expected, None if inconclusive."""
         if not self.target_modules or self.target_modules == "all-linear":
+            return False
+        if self.is_excluded_module(module):
             return False
         if not self._matches_module_spec(self.target_modules, module):
             return False
-        if self._matches_module_spec(self.exclude_modules, module):
-            return False
-        return self._layer_selected(module)
+        if self.is_exact_target_module(module):
+            return True
+        return self._layer_selected_status(module)
+
+    def expects_lora_module(self, module: str) -> bool:
+        """Return True when concrete target_modules/layers/exclude settings expect LoRA on module."""
+        return self.lora_coverage_status(module) is True
 
 
 def _opt_bool(data: dict[str, Any], key: str) -> bool:

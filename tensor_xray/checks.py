@@ -388,7 +388,7 @@ def _plan_merge(
                     )
                 )
 
-    # Check per-layer target coverage when concrete target_modules/layers/exclude are known.
+    # Check bidirectional per-layer target coverage when concrete target_modules/layers/exclude are known.
     if (
         config is not None
         and pairs
@@ -405,7 +405,8 @@ def _plan_merge(
             module_name = key.removesuffix(".weight")
             if any(_matches_saved_module(key, m) for m in config.modules_to_save if m):
                 continue
-            if config.expects_lora_module(module_name):
+            cov = config.lora_coverage_status(module_name)
+            if cov is True:
                 issues.append(
                     Finding(
                         "missing_target_layer",
@@ -414,6 +415,48 @@ def _plan_merge(
                         severity="warning",
                     )
                 )
+            elif cov is None:
+                issues.append(
+                    Finding(
+                        "inconclusive_coverage",
+                        key,
+                        "Cannot determine layer index to verify layers_to_transform coverage for this layer",
+                        severity="warning",
+                    )
+                )
+
+        # Report saved LoRA pairs that contradict exclude_modules or layers_to_transform.
+        for key in sorted(plan):
+            module_name = key.removesuffix(".weight")
+            if config.is_excluded_module(module_name):
+                issues.append(
+                    Finding(
+                        "unexpected_target_layer",
+                        key,
+                        "Adapter contains LoRA pair for a layer excluded by adapter_config.json exclude_modules",
+                        severity="warning",
+                    )
+                )
+            elif not config.is_exact_target_module(module_name):
+                sel = config._layer_selected_status(module_name)
+                if sel is False:
+                    issues.append(
+                        Finding(
+                            "unexpected_target_layer",
+                            key,
+                            "Adapter contains LoRA pair outside adapter_config.json layers_to_transform selection",
+                            severity="warning",
+                        )
+                    )
+                elif sel is None:
+                    issues.append(
+                        Finding(
+                            "inconclusive_coverage",
+                            key,
+                            "Cannot determine layer index to verify layers_to_transform selection for this saved LoRA pair",
+                            severity="warning",
+                        )
+                    )
 
     # Verify adapter completeness when adapter_config.json declares modules_to_save or bias="all".
     if config is not None and base.tensors:

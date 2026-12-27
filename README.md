@@ -5,7 +5,7 @@
 [![CPU tests](https://github.com/akul9rev/tensor-xray/actions/workflows/tests.yml/badge.svg)](https://github.com/akul9rev/tensor-xray/actions/workflows/tests.yml)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://github.com/akul9rev/tensor-xray/blob/main/pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](https://github.com/akul9rev/tensor-xray/blob/main/LICENSE)
-[![Status: Alpha](https://img.shields.io/badge/status-0.1.0a5-orange.svg)](https://github.com/akul9rev/tensor-xray/blob/main/CHANGELOG.md)
+[![Status: Alpha](https://img.shields.io/badge/status-0.1.0a6-orange.svg)](https://github.com/akul9rev/tensor-xray/blob/main/CHANGELOG.md)
 
 Tensor X-Ray connects **zero-dependency Safetensors header inspection** with **config-aware LoRA preflight**, **dtype-aware sharded merge verification**, and **live PyTorch reload/optimizer auditing** — all behind one scriptable CLI (`txray`) and typed Python API.
 
@@ -212,7 +212,7 @@ Remote snapshot recorded in `CONTEXT.md` (25 Dec 2026): `google-bert/bert-base-u
 - Pattern lookup (`alpha_pattern`, `rank_pattern`) follows PEFT 0.15.2 `get_pattern_key()` first-match insertion order (not exact-match priority). Overlapping keys with conflicting values emit an `ambiguous_pattern` warning (and fail under `--strict` unless disambiguated with `--scale`), because PEFT `save_pretrained()` can reorder dictionary keys during serialization.
 - Memory estimates are rough parameter-count lower bounds (exclude KV cache, activations, and runtime allocator overhead). Metadata header inspection uses minimal memory, while numerical `verify_merge()` allocates temporary `float32`/`float64` diagnostic buffers proportional to each checked layer.
 - Default merge tolerances are approximate and dtype-aware (catching common missing, reversed, doubled, scaled, and localized errors while permitting minor low-precision rounding; differences around `1 * eps` can be indistinguishable from native rounding). Pass `--rtol 0 --atol 0` for exact elementwise verification (note that exact mode may reject legitimate alternative accumulation orders).
-- Pre-release alpha (`0.1.0a5`). Only inspect trusted URLs.
+- Pre-release alpha (`0.1.0a6`). Only inspect trusted URLs.
 
 ---
 

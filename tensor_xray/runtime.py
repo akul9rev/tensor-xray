@@ -284,6 +284,13 @@ def _is_vanished_to_rounding(
     )
 
 
+def _is_lazy_tensor(tensor: Any) -> bool:
+    import torch
+
+    lazy_fn = getattr(getattr(torch.nn, "parameter", None), "is_lazy", None)
+    return bool(lazy_fn(tensor)) if callable(lazy_fn) else False
+
+
 def _compare(
     name: str,
     expected: Any,
@@ -311,9 +318,8 @@ def _compare(
             f"Non-tensor state entry ({type(actual).__name__}) is not supported for numerical verification",
             severity="warning",
         )
-    lazy_fn = getattr(getattr(torch.nn, "parameter", None), "is_lazy", None)
-    exp_lazy = bool(lazy_fn(expected)) if callable(lazy_fn) else False
-    act_lazy = bool(lazy_fn(actual)) if callable(lazy_fn) else False
+    exp_lazy = _is_lazy_tensor(expected)
+    act_lazy = _is_lazy_tensor(actual)
     if exp_lazy or act_lazy:
         if exp_lazy != act_lazy:
             return Finding(
@@ -603,7 +609,7 @@ def verify_load(
 ) -> list[Finding]:
     """Audit a live PyTorch model and optimizer against an independent snapshot."""
     _validate_tolerances(rtol, atol)
-    actual = model.state_dict()
+    actual = model.state_dict(keep_vars=True)
     issues: list[Finding] = []
     for key in sorted(expected.keys() | actual.keys()):
         if key not in expected or key not in actual:
@@ -616,18 +622,31 @@ def verify_load(
             )
         elif issue := _compare(key, expected[key], actual[key], rtol, atol):
             issues.append(issue)
+    import torch
+
     params = dict(model.named_parameters(remove_duplicate=False))
     for a, b in tied:
         pa, pb = params.get(a), params.get(b)
         if pa is None or pa is not pb:
             extra = ""
-            if (
-                pa is not None
-                and pb is not None
-                and pa.shape == pb.shape
-                and pa.data_ptr() == pb.data_ptr()
-            ):
-                extra = " (tensors share storage but are distinct Parameter objects)"
+            if pa is not None and pb is not None:
+                if _is_lazy_tensor(pa) or _is_lazy_tensor(pb):
+                    extra = " (uninitialized lazy parameter; cannot inspect shape or storage)"
+                elif pa.is_meta or pb.is_meta:
+                    extra = " (meta-device tensor; no materialized storage)"
+                elif pa.is_nested or pb.is_nested:
+                    extra = " (nested tensor; storage check unsupported)"
+                elif pa.layout != torch.strided or pb.layout != torch.strided:
+                    extra = " (non-strided layout; storage pointer unavailable)"
+                elif (
+                    pa.shape == pb.shape
+                    and pa.numel() > 0
+                    and pa.data_ptr() != 0
+                    and pa.data_ptr() == pb.data_ptr()
+                ):
+                    extra = (
+                        " (tensors share storage but are distinct Parameter objects)"
+                    )
             issues.append(
                 Finding(
                     "untied",

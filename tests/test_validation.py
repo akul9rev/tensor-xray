@@ -749,6 +749,93 @@ class Numerical(unittest.TestCase):
             issues_lbn and all(i.code == "uninitialized" for i in issues_lbn)
         )
 
+    def test_tied_parameters_lazy_sparse_empty_meta_and_shared_storage(self):
+        import warnings
+
+        # 1. Genuine tied parameters -> clean [].
+        m_ok = torch.nn.Module()
+        m_ok.a = m_ok.b = torch.nn.Parameter(torch.ones(2, 2))
+        self.assertEqual(verify_load(m_ok, m_ok.state_dict(), tied=[("a", "b")]), [])
+
+        # 2. Distinct Parameters sharing real storage -> reports "share storage".
+        m_alias = torch.nn.Module()
+        base_t = torch.ones(2, 2)
+        m_alias.a = torch.nn.Parameter(base_t)
+        m_alias.b = torch.nn.Parameter(base_t.view(2, 2))
+        alias_issues = verify_load(m_alias, m_alias.state_dict(), tied=[("a", "b")])
+        self.assertEqual(alias_issues[0].code, "untied")
+        self.assertIn("share storage", alias_issues[0].detail)
+
+        # 3. Two independent empty Parameters -> MUST NOT claim "share storage".
+        m_empty = torch.nn.Module()
+        m_empty.a = torch.nn.Parameter(torch.empty(0, 2))
+        m_empty.b = torch.nn.Parameter(torch.empty(0, 2))
+        empty_issues = verify_load(m_empty, m_empty.state_dict(), tied=[("a", "b")])
+        self.assertEqual(empty_issues[0].code, "untied")
+        self.assertNotIn("share storage", empty_issues[0].detail)
+
+        # 4. Two independent meta Parameters -> MUST NOT claim "share storage".
+        m_meta = torch.nn.Module()
+        m_meta.a = torch.nn.Parameter(torch.empty(2, 2, device="meta"))
+        m_meta.b = torch.nn.Parameter(torch.empty(2, 2, device="meta"))
+        meta_issues = [
+            f
+            for f in verify_load(m_meta, m_meta.state_dict(), tied=[("a", "b")])
+            if f.code == "untied"
+        ]
+        self.assertEqual(len(meta_issues), 1)
+        self.assertNotIn("share storage", meta_issues[0].detail)
+        self.assertIn("meta-device", meta_issues[0].detail)
+
+        # 5. Two uninitialized lazy Parameters & mixed (one init, one lazy) -> no RuntimeError.
+        m_lazy2 = torch.nn.Module()
+        m_lazy2.a = torch.nn.UninitializedParameter()
+        m_lazy2.b = torch.nn.UninitializedParameter()
+        lazy2_untied = [
+            f
+            for f in verify_load(
+                m_lazy2, {"a": m_lazy2.a, "b": m_lazy2.b}, tied=[("a", "b")]
+            )
+            if f.code == "untied"
+        ]
+        self.assertEqual(len(lazy2_untied), 1)
+        self.assertIn("lazy", lazy2_untied[0].detail)
+
+        m_lazy_mix = torch.nn.Module()
+        m_lazy_mix.a = torch.nn.Parameter(torch.ones(2, 2))
+        m_lazy_mix.b = torch.nn.UninitializedParameter()
+        mix_untied = [
+            f
+            for f in verify_load(
+                m_lazy_mix,
+                {"a": m_lazy_mix.a.detach().clone(), "b": m_lazy_mix.b},
+                tied=[("a", "b")],
+            )
+            if f.code == "untied"
+        ]
+        self.assertEqual(len(mix_untied), 1)
+        self.assertIn("lazy", mix_untied[0].detail)
+
+        # 6. Sparse tied Parameters -> no RuntimeError ("data pointer of Tensor that doesn't have storage").
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            sp_a = torch.sparse_coo_tensor(
+                torch.tensor([[0], [0]]), torch.tensor([1.0]), (2, 2)
+            ).coalesce()
+            sp_b = torch.sparse_coo_tensor(
+                torch.tensor([[0], [0]]), torch.tensor([1.0]), (2, 2)
+            ).coalesce()
+        m_sp = torch.nn.Module()
+        m_sp.a = torch.nn.Parameter(sp_a, requires_grad=False)
+        m_sp.b = torch.nn.Parameter(sp_b, requires_grad=False)
+        sp_untied = [
+            f
+            for f in verify_load(m_sp, m_sp.state_dict(), tied=[("a", "b")])
+            if f.code == "untied"
+        ]
+        self.assertEqual(len(sp_untied), 1)
+        self.assertIn("non-strided", sp_untied[0].detail)
+
     def test_rectangular_merge(self):
         for dtype in [torch.float16, torch.bfloat16, torch.float32, torch.float64]:
             with self.subTest(dtype=dtype):

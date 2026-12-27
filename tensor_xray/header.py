@@ -20,7 +20,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urljoin, urlsplit
 from urllib.request import Request, urlopen
 
-VERSION = "0.1.0a5"
+VERSION = "0.1.0a6"
 USER_AGENT = f"tensor-xray/{VERSION}"
 LIMIT = 16 * 1024 * 1024
 RETRY_STATUSES = {429, 502, 503, 504}

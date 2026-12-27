@@ -649,6 +649,145 @@ class ConfigAndDiagnostics(unittest.TestCase):
             self.assertEqual(rc_txt, 1)
             self.assertIn("missing_target_layer", out_txt.getvalue())
 
+    def test_custom_containers_empty_layers_and_bidirectional_contradictions(self):
+        # 1. Custom container (`stages.0.proj`, `stages.1.proj`) with unspecified layers_pattern.
+        stages_base = Header(
+            {
+                "stages.0.proj.weight": Tensor((4, 4), "F32"),
+                "stages.1.proj.weight": Tensor((4, 4), "F32"),
+            },
+            100,
+            50,
+        )
+        stages_0_ad = Header(
+            {
+                "base_model.model.stages.0.proj.lora_A.weight": Tensor((2, 4), "F32"),
+                "base_model.model.stages.0.proj.lora_B.weight": Tensor((4, 2), "F32"),
+            },
+            100,
+            50,
+        )
+        # Missing stage 1 when layers_to_transform=[0, 1]
+        cfg_both = AdapterConfig(
+            r=2, lora_alpha=4, target_modules=("proj",), layers_to_transform=(0, 1)
+        )
+        f_both = check_lora(stages_base, stages_0_ad, config=cfg_both)
+        self.assertEqual(
+            [(f.code, f.tensor, f.severity) for f in f_both],
+            [("missing_target_layer", "stages.1.proj.weight", "warning")],
+        )
+        # Intentional single-stage selection passes cleanly.
+        cfg_s0 = AdapterConfig(
+            r=2, lora_alpha=4, target_modules=("proj",), layers_to_transform=(0,)
+        )
+        self.assertEqual(check_lora(stages_base, stages_0_ad, config=cfg_s0), [])
+
+        # 2. Empty layers_to_transform=[] is unrestricted (matches PEFT).
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_file = Path(tmp) / "adapter_config.json"
+            cfg_file.write_text(
+                json.dumps(
+                    {
+                        "peft_type": "LORA",
+                        "r": 2,
+                        "lora_alpha": 4,
+                        "target_modules": ["proj"],
+                        "layers_to_transform": [],
+                    }
+                ),
+                encoding="utf8",
+            )
+            cfg_empty = load_adapter_config(cfg_file)
+        f_empty = check_lora(stages_base, stages_0_ad, config=cfg_empty)
+        self.assertEqual(
+            [(f.code, f.tensor, f.severity) for f in f_empty],
+            [("missing_target_layer", "stages.1.proj.weight", "warning")],
+        )
+
+        # 3. Unexpected saved LoRA pair contradicting exclude_modules or layers_to_transform.
+        stages_all_ad = Header(
+            {
+                **stages_0_ad.tensors,
+                "base_model.model.stages.1.proj.lora_A.weight": Tensor((2, 4), "F32"),
+                "base_model.model.stages.1.proj.lora_B.weight": Tensor((4, 2), "F32"),
+            },
+            100,
+            50,
+        )
+        cfg_excl_1 = AdapterConfig(
+            r=2,
+            lora_alpha=4,
+            target_modules=("proj",),
+            exclude_modules=("stages.1.proj",),
+        )
+        f_excl = check_lora(stages_base, stages_all_ad, config=cfg_excl_1)
+        self.assertEqual(
+            [(f.code, f.tensor, f.severity) for f in f_excl],
+            [("unexpected_target_layer", "stages.1.proj.weight", "warning")],
+        )
+        f_out_of_sel = check_lora(stages_base, stages_all_ad, config=cfg_s0)
+        self.assertEqual(
+            [(f.code, f.tensor, f.severity) for f in f_out_of_sel],
+            [("unexpected_target_layer", "stages.1.proj.weight", "warning")],
+        )
+
+        # 4. Inconclusive layer index when explicit layers_pattern doesn't match module name.
+        cfg_unmatched_pat = AdapterConfig(
+            r=2,
+            lora_alpha=4,
+            target_modules=("proj",),
+            layers_to_transform=(0,),
+            layers_pattern=("nonexistent_container",),
+        )
+        f_inc = check_lora(stages_base, stages_0_ad, config=cfg_unmatched_pat)
+        self.assertTrue(any(f.code == "inconclusive_coverage" for f in f_inc))
+
+        # 5. CLI JSON default (exit 0) vs --strict (exit 1) for unexpected_target_layer.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bp = root / "base.safetensors"
+            ap = root / "adapter.safetensors"
+            cp = root / "adapter_config.json"
+            bp.write_bytes(
+                _pack_tensors(
+                    {
+                        "stages.0.proj.weight": ("F32", [4, 4]),
+                        "stages.1.proj.weight": ("F32", [4, 4]),
+                    }
+                )
+            )
+            ap.write_bytes(
+                _pack_tensors(
+                    {
+                        "base_model.model.stages.0.proj.lora_A.weight": ("F32", [2, 4]),
+                        "base_model.model.stages.0.proj.lora_B.weight": ("F32", [4, 2]),
+                        "base_model.model.stages.1.proj.lora_A.weight": ("F32", [2, 4]),
+                        "base_model.model.stages.1.proj.lora_B.weight": ("F32", [4, 2]),
+                    }
+                )
+            )
+            cp.write_text(
+                json.dumps(
+                    {
+                        "peft_type": "LORA",
+                        "r": 2,
+                        "lora_alpha": 4,
+                        "target_modules": ["proj"],
+                        "exclude_modules": ["stages.1.proj"],
+                    }
+                ),
+                encoding="utf8",
+            )
+            with redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(main(["--json", "lora", str(bp), str(ap)]), 0)
+            payload = json.loads(out.getvalue())
+            self.assertEqual(payload["status"], "warnings")
+            self.assertEqual(payload["findings"][0]["code"], "unexpected_target_layer")
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(
+                    main(["--json", "lora", str(bp), str(ap), "--strict"]), 1
+                )
+
     def test_auth_headers_require_https_and_block_downgrade(self):
         import os
         from unittest.mock import Mock

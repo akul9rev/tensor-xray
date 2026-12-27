@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tensor-xray"
-version = "0.1.0a5"
+version = "0.1.0a6"
 description = "Preflight Safetensors headers, catch broken LoRA merges, and audit live PyTorch reloads"
 readme = "README.md"
 requires-python = ">=3.10"
