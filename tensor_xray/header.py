@@ -403,21 +403,19 @@ def _range(
         response.close()
 
 
-def _url_exists(url: str) -> bool:
+def _probe_url_status(url: str) -> int:
     try:
         status, _, resp = _fetch_with_retry(url, {}, method="HEAD")
         resp.read(_DRAIN_LIMIT)
         resp.close()
-        if status == 200:
-            return True
         if status == 405:
             status2, _, resp2 = _fetch_with_retry(
                 url, {"Range": "bytes=0-0", "Accept-Encoding": "identity"}
             )
             resp2.read(_DRAIN_LIMIT)
             resp2.close()
-            return status2 in {200, 206}
-        return False
+            return int(status2)
+        return int(status)
     except HTTPError as exc:
         status = exc.code
         exc.close()
@@ -427,8 +425,12 @@ def _url_exists(url: str) -> bool:
             )
             resp2.read(_DRAIN_LIMIT)
             resp2.close()
-            return status2 in {200, 206}
-        return False
+            return int(status2)
+        return int(status)
+
+
+def _url_exists(url: str) -> bool:
+    return _probe_url_status(url) in {200, 206}
 
 
 def _resolve_hf_url(spec: str) -> str:
@@ -447,8 +449,21 @@ def _resolve_hf_url(spec: str) -> str:
     base = f"https://huggingface.co/{repo}/resolve/{encoded_rev}/"
     for filename in CANDIDATE_FILENAMES:
         candidate = urljoin(base, filename)
-        if _url_exists(candidate):
+        status = _probe_url_status(candidate)
+        if status in {200, 206}:
             return candidate
+        if status == 401:
+            raise ValueError(
+                f"Authentication required for {repo!r} (HTTP 401). Set HF_TOKEN and retry."
+            )
+        if status == 403:
+            raise ValueError(
+                f"Access denied for {repo!r} (HTTP 403). Verify repository permissions or gated-model access."
+            )
+        if status == 429 or status >= 500:
+            raise ValueError(
+                f"Hugging Face temporarily unavailable for {repo!r} (HTTP {status}). Try again later."
+            )
     raise ValueError(
         f"No Safetensors file or index found in {repo!r} at revision {revision!r}"
     )

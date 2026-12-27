@@ -387,6 +387,44 @@ class Numerical(unittest.TestCase):
                         places=4,
                     )
 
+    def test_localized_doubled_and_reversed_1_to_10_percent_caught(self):
+        for dtype in [torch.float16, torch.bfloat16, torch.float32]:
+            eps = torch.finfo(dtype).eps
+            w = torch.ones((10, 10), dtype=dtype)
+            a = torch.full((1, 10), 1.0, dtype=dtype)
+            b = torch.full((10, 1), 2.0 * eps, dtype=dtype)
+            delta = b.float() @ a.float()
+            expected = (w.float() + delta).to(dtype)
+            for count_bad in [1, 5, 10]:
+                for kind, factor, metric_key in [
+                    ("doubled", 2.0, "overapplied_update_fraction"),
+                    ("reversed", -1.0, "reversed_update_fraction"),
+                ]:
+                    with self.subTest(dtype=dtype, kind=kind, pct=count_bad):
+                        cand = expected.clone().view(-1)
+                        cand[:count_bad] = (
+                            (w.float() + factor * delta).to(dtype).view(-1)[:count_bad]
+                        )
+                        cand = cand.view(10, 10)
+                        issues = _verify_values(
+                            {"w": w},
+                            {"w": ("a", "b")},
+                            {"w": w}.get,
+                            {"a": a, "b": b}.get,
+                            {"w": cand}.get,
+                            1.0,
+                            None,
+                            None,
+                        )
+                        self.assertEqual(len(issues), 1)
+                        self.assertEqual(issues[0].code, "values")
+                        self.assertEqual(issues[0].severity, "error")
+                        self.assertAlmostEqual(
+                            issues[0].metrics[metric_key],
+                            count_bad / 100.0,
+                            places=4,
+                        )
+
     def test_optimizer_orphan_and_duplicate_and_storage_alias(self):
         m = torch.nn.Linear(2, 2, bias=False)
         ghost = torch.nn.Parameter(torch.zeros(2, 2))

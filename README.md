@@ -203,6 +203,7 @@ Remote snapshot recorded in `CONTEXT.md` (25 Dec 2026): `google-bert/bert-base-u
 - Structural `lora` / `diff` passes **cannot** prove training quality, identical base weights across same-shaped checkpoints (e.g., Base vs. Instruct), or non-zero trained updates.
 - Merge checks verify linear PEFT `lora_A`/`lora_B` weights. DoRA magnitude vectors, Diffusers `lora_down`/`lora_up`, and quantized merge math are intentionally refused with clear explanations instead of guessing.
 - Memory estimates are rough parameter-count lower bounds (exclude KV cache, activations, and runtime allocator overhead).
+- Default merge tolerances are approximate and dtype-aware (catching common missing, reversed, doubled, scaled, and localized errors while permitting minor low-precision rounding). Pass `--rtol 0 --atol 0` for exact elementwise verification.
 - Pre-release alpha (`0.1.0a4`). Only inspect trusted URLs.
 
 ---

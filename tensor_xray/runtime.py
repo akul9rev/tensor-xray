@@ -106,6 +106,32 @@ def _compute_diff_metrics(
                 n_lost = int((exp_changed & (act_delta == 0)).sum().item())
                 if n_lost > 0:
                     metrics["lost_update_fraction"] = round(n_lost / n_changed, 4)
+                n_rev = int(
+                    (exp_changed & (act_delta != 0) & ((exp_delta * act_delta) < 0))
+                    .sum()
+                    .item()
+                )
+                if n_rev > 0:
+                    metrics["reversed_update_fraction"] = round(n_rev / n_changed, 4)
+                n_over = int(
+                    (
+                        exp_changed
+                        & (act_delta != 0)
+                        & ((exp_delta * act_delta) > 0)
+                        & (act_delta.abs() > exp_delta.abs() * 1.25)
+                    )
+                    .sum()
+                    .item()
+                )
+                if n_over > 0:
+                    metrics["overapplied_update_fraction"] = round(
+                        n_over / n_changed, 4
+                    )
+            n_unexp = int(((exp_delta == 0) & (act_delta != 0)).sum().item())
+            if n_unexp > 0:
+                metrics["unexpected_update_fraction"] = round(
+                    n_unexp / max(exp_delta.numel(), 1), 4
+                )
     return metrics
 
 
@@ -115,6 +141,9 @@ def _format_metrics(metrics: dict[str, int | float | str]) -> str:
     ratio = metrics.get("update_ratio")
     cosine = metrics.get("update_cosine")
     lost = metrics.get("lost_update_fraction")
+    rev = metrics.get("reversed_update_fraction")
+    over = metrics.get("overapplied_update_fraction")
+    unexp = metrics.get("unexpected_update_fraction")
     if isinstance(cosine, (int, float)) and cosine < 0.0:
         note = " (update direction reversed)"
     elif isinstance(cosine, (int, float)) and cosine < 0.85:
@@ -125,6 +154,12 @@ def _format_metrics(metrics: dict[str, int | float | str]) -> str:
         note = " (check LoRA scale / rsLoRA)"
     elif isinstance(lost, (int, float)) and lost > 0.0:
         note = " (partial update missing)"
+    elif isinstance(rev, (int, float)) and rev > 0.0:
+        note = " (localized reversed update)"
+    elif isinstance(over, (int, float)) and over > 0.0:
+        note = " (localized overapplied update)"
+    elif isinstance(unexp, (int, float)) and unexp > 0.0:
+        note = " (unexpected update outside target)"
     return ", ".join(parts) + note
 
 
@@ -250,11 +285,22 @@ def _compare(
         exp_norm = float(exp_delta.norm().item())
         act_norm = float(act_delta.norm().item())
         exp_changed = exp_delta != 0
-        lost_mask = exp_changed & (act_delta == 0)
+        act_changed = act_delta != 0
+        lost_mask = exp_changed & ~act_changed
+        reversed_mask = exp_changed & act_changed & ((exp_delta * act_delta) < 0)
+        over_mask = (
+            exp_changed
+            & act_changed
+            & ((exp_delta * act_delta) > 0)
+            & (act_delta.abs() > exp_delta.abs() * 1.25)
+        )
+        unexp_mask = ~exp_changed & act_changed
+        anomaly_mask = lost_mask | reversed_mask | over_mask | unexp_mask
         has_lost = bool(lost_mask.any().item())
-        unexplained_lost = has_lost
+        has_anomaly = bool(anomaly_mask.any().item())
+        unexplained_anomaly = has_anomaly
         if (
-            has_lost
+            has_anomaly
             and allow_rounding_warning
             and raw_delta_factory is not None
             and expected.dtype in {torch.float16, torch.bfloat16}
@@ -268,12 +314,13 @@ def _compare(
             )
             raw_d = raw_delta_factory().to(actual.device).to(torch.float32)
             one_ulp = (base_f.abs() + raw_d.abs()) * eps + subnormal_step
+            diff_abs = (exp_delta - act_delta).abs()
             explainable = (
-                raw_d.any().item()
-                and ((exp_delta.abs() <= one_ulp) | ~lost_mask).all().item()
-                and ((raw_d.abs() <= one_ulp) | ~lost_mask).all().item()
+                bool(raw_d.any().item())
+                and bool(((diff_abs <= one_ulp) | ~anomaly_mask).all().item())
+                and bool(((raw_d.abs() <= one_ulp) | ~lost_mask).all().item())
             )
-            unexplained_lost = not bool(explainable)
+            unexplained_anomaly = not explainable
         del base_f
         if exp_norm > 0:
             ratio = act_norm / exp_norm
@@ -282,7 +329,7 @@ def _compare(
                 if act_norm > 0
                 else 0.0
             )
-            bad_delta = cosine < 0.85 or abs(ratio - 1.0) > 0.15 or unexplained_lost
+            bad_delta = cosine < 0.85 or abs(ratio - 1.0) > 0.15 or unexplained_anomaly
         else:
             bad_delta = act_norm > 0
         del exp_delta, act_delta
@@ -307,7 +354,7 @@ def _compare(
                     )
             if exp_norm == 0:
                 detail_msg = f"Unexpected change where expected update is zero ({_format_metrics(metrics)})"
-            elif unexplained_lost and has_lost:
+            elif unexplained_anomaly and has_lost:
                 detail_msg = f"Partial or missing LoRA update detected ({_format_metrics(metrics)})"
             else:
                 detail_msg = f"Merged update disagrees with expected LoRA delta ({_format_metrics(metrics)})"
@@ -527,7 +574,12 @@ def verify_merge(
                 "adapter_config.json lacks r/lora_alpha; supply an explicit scale"
             )
 
-    from safetensors import SafetensorError
+    try:
+        from safetensors import SafetensorError
+    except ImportError as exc:
+        raise ImportError(
+            'Numerical verification requires optional dependencies. Install them with: pip install "tensor-xray[verify]"'
+        ) from exc
 
     try:
         return _verify_files(

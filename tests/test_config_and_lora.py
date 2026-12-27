@@ -185,10 +185,10 @@ class ConfigAndDiagnostics(unittest.TestCase):
         self.assertEqual(issues, [])
 
     def test_hf_shorthand_and_nan_json_rejection(self):
-        def fake_exists(url: str) -> bool:
-            return url.endswith("/model.safetensors.index.json")
+        def fake_status(url: str) -> int:
+            return 200 if url.endswith("/model.safetensors.index.json") else 404
 
-        with patch("tensor_xray.header._url_exists", side_effect=fake_exists):
+        with patch("tensor_xray.header._probe_url_status", side_effect=fake_status):
             resolved = resolve_source("hf:org/model@abc123")
         self.assertEqual(
             resolved,
@@ -528,12 +528,23 @@ class ConfigAndDiagnostics(unittest.TestCase):
             with self.subTest(spec=bad_spec), self.assertRaises(ValueError):
                 resolve_source(bad_spec)
 
-        with patch("tensor_xray.header._url_exists", return_value=True):
+        with patch("tensor_xray.header._probe_url_status", return_value=200):
             resolved = resolve_source("hf:org/repo@refs/heads/main")
         self.assertEqual(
             resolved,
             "https://huggingface.co/org/repo/resolve/refs/heads/main/model.safetensors.index.json",
         )
+        for status, expected_msg in [
+            (401, "Authentication required"),
+            (403, "Access denied"),
+            (503, "temporarily unavailable"),
+        ]:
+            with (
+                self.subTest(status=status),
+                patch("tensor_xray.header._probe_url_status", return_value=status),
+                self.assertRaisesRegex(ValueError, expected_msg),
+            ):
+                resolve_source("hf:org/private-repo")
         from tensor_xray.header import is_url
 
         self.assertFalse(is_url("  https://example.org/model.safetensors"))

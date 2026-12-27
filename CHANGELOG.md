@@ -44,6 +44,9 @@ All notable changes to Tensor X-Ray are documented in this file.
 - Added per-element `lost_update_fraction` detection to catch 1–30% partial missing LoRA updates even when aggregate `cosine`/`ratio` pass.
 - Made `_connection_scope()` detach tracked HTTP connections atomically under `_pool_lock` before closing outside the lock.
 - Clarified in `README.md` that `--strict` promotes warnings to exit code 1 (does not enable exact zero tolerance).
+- Added per-element `reversed_update_fraction`, `overapplied_update_fraction`, and `unexpected_update_fraction` checks to catch 1–10% localized doubled/reversed/unexpected updates, with explicit README note on approximate vs. exact (`--rtol 0 --atol 0`) mode.
+- Improved Hugging Face shorthand error messages for HTTP `401`, `403`, and `429`/`5xx` (distinguishing auth/access/outage from missing checkpoints).
+- Added friendly installation guidance (`pip install "tensor-xray[verify]"`) when optional verification dependencies are missing.
 
 ## 0.1.0a3
 - Added tolerance/scale validation, interrupted-response CLI handling, `benchmark.py`, `MANIFEST.in`, and `release_check.py`.

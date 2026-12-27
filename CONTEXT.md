@@ -211,3 +211,10 @@ Append the dated record before each handoff. Include failed experiments and corr
 - Added per-element `lost_update_fraction` detection in `runtime._compare()` with elementwise native-rounding filtering so unexplained 1–30% missing updates hard-fail across FP16, BF16, and FP32 while valid native rounding still passes/warns cleanly.
 - Made `_connection_scope()` detach tracked connections atomically inside `_pool_lock` via `_detach_all_pooled_locked()` and close them outside the lock, eliminating the overlapping-entry socket-close race.
 - Clarified `--strict` semantics in `README.md` and added regression tests for all three fixes.
+
+## 2026-12-27 / 23 / Localized anomaly fractions, HF error messages, and optional-dependency guidance
+
+- Added per-element `reversed_update_fraction`, `overapplied_update_fraction`, and `unexpected_update_fraction` diagnostics alongside `lost_update_fraction` in `runtime._compare()`, catching 1–10% localized doubled/reversed/unexpected updates while filtering `~1 ULP` native rounding noise.
+- Updated `header._resolve_hf_url()` to report actionable messages for HTTP `401` (auth required / `HF_TOKEN`), `403` (access denied), and `429`/`5xx` (temporarily unavailable) instead of falling through to "No Safetensors file found".
+- Added helpful `pip install "tensor-xray[verify]"` guidance when `verify_merge()` is invoked without optional verification dependencies.
+- Explicitly documented approximate vs. exact (`--rtol 0 --atol 0`) verification behavior in `README.md`.
