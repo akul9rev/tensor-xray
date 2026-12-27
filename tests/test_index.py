@@ -136,10 +136,12 @@ class Index(unittest.TestCase):
 
     def test_resolved_path_escape(self):
         original = Path.resolve
+        resolved_root = original(self.root, strict=True)
+        target = resolved_root / self.first.name
 
         def resolve(path, **kwargs):
-            if path == self.first:
-                return self.root.parent / self.first.name
+            if path == target:
+                return resolved_root.parent / self.first.name
             return original(path, **kwargs)
 
         with (
