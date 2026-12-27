@@ -785,10 +785,11 @@ def _verify_files(
     mapped_sources = set(copy_plan.values())
     issues: list[Finding] = []
     for item in raw_issues:
-        # Suppress preflight-only warnings for tensors verified directly below.
-        if (
-            item.code in {"modules_to_save", "bias_override"}
-            and item.tensor in mapped_sources
+        # Suppress preflight-only notes for tensors verified directly (or backup copies).
+        if item.code == "modules_to_save_backup":
+            continue
+        if item.code in {"modules_to_save", "bias_override"} and (
+            item.tensor in mapped_sources or ".modules_to_save." in item.tensor
         ):
             continue
         # Explicit --scale disambiguates alpha_pattern conflicts.

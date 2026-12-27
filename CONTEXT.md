@@ -250,3 +250,9 @@ Append the dated record before each handoff. Include failed experiments and corr
 - Added `checks._plan_merge()` + `_resolve_saved_target()` mapping `modules_to_save` and `bias="all"` trained tensors (handling `.base_layer.bias` and `.modules_to_save.<adapter>.`) to unique base keys. `verify_merge()` now verifies those tensors **directly** against the saved adapter values (valid merges return `[]`; omitted/corrupted trained heads or biases fail with `values` errors). Unmappable or mismatched saved tensors fail loudly with `error`.
 - Added `AdapterConfig.overlapping_matches()` and `pattern_conflicts()` detecting conflicting overlapping `alpha_pattern`/`rank_pattern` keys and emitting `ambiguous_pattern` warnings (fails under `--strict`; explicit `--scale` disambiguates `alpha_pattern`). Verified against real PEFT `0.15.2` confirming `save_pretrained()` reorders `{'zblock.proj': 8, 'proj': 4}` to `{'proj': 4, 'zblock.proj': 8}`.
 - Added `dependency-audit` (`pip-audit`) job to `.github/workflows/tests.yml` scanning resolved `.[cli,verify]` dependencies.
+
+## 2026-12-28 / 29 / Adapter completeness, nested sequential heads, combined modules_to_save + bias="all"
+
+- Probed real PEFT `0.15.2` exports for nested `nn.Sequential` heads and combined `modules_to_save` + `bias="all"` (which emit `.original_module.` frozen backups alongside both canonical and `.modules_to_save.` trained bias aliases).
+- Fixed `checks._plan_merge()` with `_matches_saved_module()`, `_is_original_module_backup()`, extended `_resolve_saved_target()`, alias reconciliation, and completeness checks emitting `incomplete_adapter` errors whenever expected `modules_to_save` or `bias="all"` tensors are absent from the adapter.
+- Added permanent regression tests in `tests/test_config_and_lora.py` and `integration/test_peft.py` covering nested sequential heads, combined flat/nested `modules_to_save` + `bias="all"`, omitted merge controls, and truncated/incomplete adapters.

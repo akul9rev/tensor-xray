@@ -457,6 +457,81 @@ class ConfigAndDiagnostics(unittest.TestCase):
             )
         )
 
+    def test_incomplete_adapter_completeness_checks(self):
+        base = Header(
+            {
+                "proj.weight": Tensor((4, 4), "F32"),
+                "proj.bias": Tensor((4,), "F32"),
+                "head.0.weight": Tensor((3, 4), "F32"),
+                "head.0.bias": Tensor((3,), "F32"),
+                "head.1.weight": Tensor((2, 3), "F32"),
+                "head.1.bias": Tensor((2,), "F32"),
+            },
+            200,
+            100,
+        )
+        lora_only = Header(
+            {
+                "base_model.model.proj.lora_A.weight": Tensor((2, 4), "F32"),
+                "base_model.model.proj.lora_B.weight": Tensor((4, 2), "F32"),
+            },
+            100,
+            50,
+        )
+        # Missing entire modules_to_save head
+        cfg_head = AdapterConfig(r=2, lora_alpha=4, modules_to_save=("head",))
+        missing_head = check_lora(base, lora_only, config=cfg_head)
+        self.assertEqual(
+            {f.tensor for f in missing_head if f.code == "incomplete_adapter"},
+            {"head.0.weight", "head.0.bias", "head.1.weight", "head.1.bias"},
+        )
+        # Missing single modules_to_save tensor
+        partial_head = Header(
+            {
+                **lora_only.tensors,
+                "base_model.model.head.0.weight": Tensor((3, 4), "F32"),
+                "base_model.model.head.0.bias": Tensor((3,), "F32"),
+                "base_model.model.head.1.weight": Tensor((2, 3), "F32"),
+            },
+            100,
+            50,
+        )
+        missing_one = check_lora(base, partial_head, config=cfg_head)
+        self.assertEqual(
+            [
+                (f.code, f.tensor, f.severity)
+                for f in missing_one
+                if f.severity == "error"
+            ],
+            [("incomplete_adapter", "head.1.bias", "error")],
+        )
+        # Missing all biases when bias='all'
+        cfg_bias = AdapterConfig(r=2, lora_alpha=4, bias="all")
+        missing_biases = check_lora(base, lora_only, config=cfg_bias)
+        self.assertEqual(
+            {f.tensor for f in missing_biases if f.code == "incomplete_adapter"},
+            {"proj.bias", "head.0.bias", "head.1.bias"},
+        )
+        # Missing one bias when bias='all'
+        partial_bias = Header(
+            {
+                **lora_only.tensors,
+                "base_model.model.proj.base_layer.bias": Tensor((4,), "F32"),
+                "base_model.model.head.0.bias": Tensor((3,), "F32"),
+            },
+            100,
+            50,
+        )
+        missing_one_bias = check_lora(base, partial_bias, config=cfg_bias)
+        self.assertEqual(
+            [
+                (f.code, f.tensor, f.severity)
+                for f in missing_one_bias
+                if f.severity == "error"
+            ],
+            [("incomplete_adapter", "head.1.bias", "error")],
+        )
+
     def test_auth_headers_require_https_and_block_downgrade(self):
         import os
         from unittest.mock import Mock

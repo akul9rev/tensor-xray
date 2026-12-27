@@ -306,3 +306,144 @@ class Export(unittest.TestCase):
                         {(i.code, i.tensor, i.severity) for i in bad},
                         {("values", k, "error") for k in changed_keys},
                     )
+
+    def test_nested_heads_combined_bias_and_incomplete_adapters(self) -> None:
+        from peft import PeftModel
+        from safetensors import safe_open
+
+        class NestedModel(torch.nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.proj = torch.nn.Linear(4, 4, bias=True)
+                self.head = torch.nn.Sequential(
+                    torch.nn.Linear(4, 3, bias=True),
+                    torch.nn.Linear(3, 2, bias=True),
+                )
+
+        class FlatModel(torch.nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.proj = torch.nn.Linear(4, 4, bias=True)
+                self.head = torch.nn.Linear(4, 2, bias=True)
+
+        cases = [
+            (
+                "nested_head",
+                NestedModel,
+                {
+                    "r": 2,
+                    "lora_alpha": 4,
+                    "target_modules": ["proj"],
+                    "modules_to_save": ["head"],
+                },
+                {"head.0.weight", "head.0.bias", "head.1.weight", "head.1.bias"},
+            ),
+            (
+                "combined_flat_bias_all",
+                FlatModel,
+                {
+                    "r": 2,
+                    "lora_alpha": 4,
+                    "target_modules": ["proj"],
+                    "modules_to_save": ["head"],
+                    "bias": "all",
+                },
+                {"head.weight", "head.bias", "proj.bias"},
+            ),
+            (
+                "combined_nested_bias_all",
+                NestedModel,
+                {
+                    "r": 2,
+                    "lora_alpha": 4,
+                    "target_modules": ["proj"],
+                    "modules_to_save": ["head"],
+                    "bias": "all",
+                },
+                {
+                    "head.0.weight",
+                    "head.0.bias",
+                    "head.1.weight",
+                    "head.1.bias",
+                    "proj.bias",
+                },
+            ),
+        ]
+        for label, cls, kw, changed_keys in cases:
+            with (
+                self.subTest(case=label),
+                tempfile.TemporaryDirectory() as directory,
+                torch.random.fork_rng(devices=[]),
+            ):
+                torch.manual_seed(0)
+                root = Path(directory)
+                base = root / "base.safetensors"
+                merged = root / "merged.safetensors"
+                omitted = root / "omitted.safetensors"
+                adapter_dir = root / "adapter"
+                adapter = adapter_dir / "adapter_model.safetensors"
+
+                m = cls()
+                orig_sd = {k: v.detach().clone() for k, v in m.state_dict().items()}
+                save_file(orig_sd, base)
+                w = get_peft_model(m, LoraConfig(**kw))
+                with torch.no_grad():
+                    for pname, param in w.named_parameters():
+                        if param.requires_grad:
+                            param.add_(0.25 if "lora_" not in pname else 0.3)
+                w.save_pretrained(adapter_dir, safe_serialization=True)
+
+                m2 = cls()
+                m2.load_state_dict(orig_sd)
+                merged_sd = (
+                    PeftModel.from_pretrained(m2, adapter_dir)
+                    .merge_and_unload()
+                    .state_dict()
+                )
+                save_file(merged_sd, merged)
+                self.assertEqual(verify_merge(base, adapter, merged), [])
+
+                omitted_sd = {
+                    k: (orig_sd[k] if k in changed_keys else v)
+                    for k, v in merged_sd.items()
+                }
+                save_file(omitted_sd, omitted)
+                bad = verify_merge(base, adapter, omitted)
+                self.assertEqual(
+                    {(i.code, i.tensor, i.severity) for i in bad},
+                    {("values", k, "error") for k in changed_keys},
+                )
+
+                # Strip one trained tensor (and any .modules_to_save. alias) from adapter:
+                # must fail loudly with incomplete_adapter error!
+                with safe_open(str(adapter), framework="pt") as f:
+                    ad_sd = {k: f.get_tensor(k) for k in tuple(f.keys())}
+                drop_key = next(
+                    k
+                    for k in sorted(ad_sd)
+                    if "lora_" not in k
+                    and ".original_module." not in k
+                    and ".modules_to_save." not in k
+                )
+                drop_suffix = drop_key.removeprefix("base_model.model.head.")
+                del ad_sd[drop_key]
+                for alias_key in list(ad_sd):
+                    if (
+                        alias_key
+                        == f"base_model.model.head.modules_to_save.{drop_suffix}"
+                    ):
+                        del ad_sd[alias_key]
+                trunc_dir = root / "trunc_adapter"
+                trunc_dir.mkdir()
+                save_file(ad_sd, str(trunc_dir / "adapter_model.safetensors"))
+                (trunc_dir / "adapter_config.json").write_bytes(
+                    (adapter_dir / "adapter_config.json").read_bytes()
+                )
+                incomplete = verify_merge(base, trunc_dir, merged)
+                self.assertTrue(
+                    any(
+                        i.code == "incomplete_adapter" and i.severity == "error"
+                        for i in incomplete
+                    ),
+                    f"Expected incomplete_adapter error for {label} after dropping {drop_key}, got {incomplete}",
+                )

@@ -77,15 +77,35 @@ def _prefix_hint(base: Header, module: str) -> str:
     return ""
 
 
+def _matches_saved_module(name: str, module: str) -> bool:
+    """Return True if tensor key `name` belongs to saved module `module` at dot boundaries."""
+    if not module:
+        return False
+    clean = name.removeprefix("base_model.model.")
+    return (
+        clean == module
+        or clean.startswith(f"{module}.")
+        or f".{module}." in clean
+        or clean.endswith(f".{module}")
+    )
+
+
+def _is_original_module_backup(name: str) -> bool:
+    """Return True for PEFT ModulesToSaveWrapper frozen original_module backup keys."""
+    return ".original_module." in name or name.startswith("original_module.")
+
+
 def _resolve_saved_target(base: Header, name: str) -> str | None:
     """Map a PEFT saved module or trained bias key to a unique base tensor key."""
     clean = name.removeprefix("base_model.model.")
     candidates: set[str] = {name, clean}
     # PEFT wraps LoRA linear layers' original bias under `.base_layer.bias`.
     candidates.add(clean.replace(".base_layer.", "."))
-    # Handle explicit `.modules_to_save.<adapter_name>.` wrappers if present.
-    stripped = re.sub(r"\.modules_to_save\.[^.]+\.", ".", clean)
-    candidates.add(stripped)
+    # Handle both `.modules_to_save.<adapter>.` and `.modules_to_save.` wrappers.
+    candidates.add(re.sub(r"\.modules_to_save\.[^.]+\.", ".", clean))
+    candidates.add(clean.replace(".modules_to_save.", "."))
+    # Also handle combined `.modules_to_save.` + `.base_layer.`.
+    candidates |= {item.replace(".base_layer.", ".") for item in candidates}
     matches = candidates.intersection(base.tensors)
     return matches.pop() if len(matches) == 1 else None
 
@@ -113,16 +133,20 @@ def _plan_merge(
         if match:
             pairs.setdefault(match[1], {})[match[2]] = name
             continue
-        clean_name = name.removeprefix("base_model.model.")
-        is_saved_module = "modules_to_save" in name or (
-            config is not None
-            and any(
-                clean_name in {f"{m}.weight", f"{m}.bias"}
-                or clean_name.startswith(f"{m}.")
-                or clean_name.endswith((f".{m}.weight", f".{m}.bias"))
-                for m in config.modules_to_save
-                if m
+        if _is_original_module_backup(name):
+            # Frozen PEFT original_module backup saved alongside trained modules_to_save.
+            issues.append(
+                Finding(
+                    "modules_to_save_backup",
+                    name,
+                    "PEFT original_module backup tensor detected (frozen base copy, skipped in favor of trained copy)",
+                    severity="warning",
+                )
             )
+            continue
+        is_saved_module = ".modules_to_save." in name or (
+            config is not None
+            and any(_matches_saved_module(name, m) for m in config.modules_to_save if m)
         )
         is_trained_bias = (
             config is not None and config.bias != "none" and name.endswith(".bias")
@@ -166,11 +190,29 @@ def _plan_merge(
                 )
                 continue
             if target in copy_plan:
+                existing = copy_plan[target]
+                is_wrapper_alias = (".modules_to_save." in name) != (
+                    ".modules_to_save." in existing
+                )
+                if not is_wrapper_alias:
+                    issues.append(
+                        Finding(
+                            "duplicate_target",
+                            target,
+                            f"Multiple saved tensors target {target!r}",
+                        )
+                    )
+                    continue
+                # PEFT emits both canonical (`head.bias`) and wrapper (`head.modules_to_save.bias`)
+                # keys when combining modules_to_save with bias="all"; prefer the canonical key.
+                if ".modules_to_save." in existing and ".modules_to_save." not in name:
+                    copy_plan[target] = name
                 issues.append(
                     Finding(
-                        "duplicate_target",
-                        target,
-                        f"Multiple saved tensors target {target!r}",
+                        code,
+                        name,
+                        f"Saved {label} alias maps to {target!r} (verified alongside primary copy during verify_merge)",
+                        severity="warning",
                     )
                 )
                 continue
@@ -323,6 +365,45 @@ def _plan_merge(
                         severity="warning",
                     )
                 )
+
+    # Verify adapter completeness when adapter_config.json declares modules_to_save or bias="all".
+    if config is not None and base.tensors:
+        for module in config.modules_to_save:
+            if not module:
+                continue
+            expected_keys = sorted(
+                k for k in base.tensors if _matches_saved_module(k, module)
+            )
+            if not expected_keys:
+                issues.append(
+                    Finding(
+                        "missing_saved_module",
+                        module,
+                        f"modules_to_save entry {module!r} matched zero tensors in base checkpoint",
+                        severity="warning",
+                    )
+                )
+                continue
+            for key in expected_keys:
+                if key not in copy_plan:
+                    issues.append(
+                        Finding(
+                            "incomplete_adapter",
+                            key,
+                            f"Expected saved modules_to_save tensor for {module!r} is missing from adapter",
+                        )
+                    )
+        if config.bias == "all":
+            expected_biases = sorted(k for k in base.tensors if k.endswith(".bias"))
+            for key in expected_biases:
+                if key not in copy_plan:
+                    issues.append(
+                        Finding(
+                            "incomplete_adapter",
+                            key,
+                            "Expected trained bias tensor (adapter_config.json bias='all') is missing from adapter",
+                        )
+                    )
     return plan, copy_plan, issues
 
 
