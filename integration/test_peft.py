@@ -447,3 +447,29 @@ class Export(unittest.TestCase):
                     ),
                     f"Expected incomplete_adapter error for {label} after dropping {drop_key}, got {incomplete}",
                 )
+
+                # When a .modules_to_save. wrapper alias exists, corrupting it must fail loudly!
+                if label == "combined_flat_bias_all":
+                    with safe_open(str(adapter), framework="pt") as f:
+                        alias_sd = {k: f.get_tensor(k) for k in tuple(f.keys())}
+                    alias_sd["base_model.model.head.modules_to_save.bias"] = (
+                        alias_sd["base_model.model.head.modules_to_save.bias"] + 5.0
+                    )
+                    bad_alias_dir = root / "bad_alias_adapter"
+                    bad_alias_dir.mkdir()
+                    save_file(
+                        alias_sd, str(bad_alias_dir / "adapter_model.safetensors")
+                    )
+                    (bad_alias_dir / "adapter_config.json").write_bytes(
+                        (adapter_dir / "adapter_config.json").read_bytes()
+                    )
+                    alias_issues = verify_merge(base, bad_alias_dir, merged)
+                    self.assertTrue(
+                        any(
+                            i.code == "values"
+                            and i.severity == "error"
+                            and "alias" in i.detail.lower()
+                            for i in alias_issues
+                        ),
+                        f"Expected alias mismatch error, got {alias_issues}",
+                    )

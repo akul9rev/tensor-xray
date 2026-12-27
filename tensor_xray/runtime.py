@@ -781,7 +781,9 @@ def _verify_files(
 ) -> list[Finding]:
     original = inspect(base)
     adapter_hdr = inspect(adapter)
-    plan, copy_plan, raw_issues = _plan_merge(original, adapter_hdr, config=config)
+    plan, copy_plan, copy_aliases, raw_issues = _plan_merge(
+        original, adapter_hdr, config=config
+    )
     mapped_sources = set(copy_plan.values())
     issues: list[Finding] = []
     for item in raw_issues:
@@ -865,6 +867,7 @@ def _verify_files(
                 atol,
                 fan_in_fan_out=bool(config.fan_in_fan_out) if config else False,
                 copy_plan=copy_plan,
+                copy_aliases=copy_aliases,
             )
         )
     return issues
@@ -882,15 +885,34 @@ def _verify_values(
     *,
     fan_in_fan_out: bool = False,
     copy_plan: dict[str, str] | None = None,
+    copy_aliases: dict[str, list[str]] | None = None,
 ) -> list[Finding]:
     import torch
 
     issues: list[Finding] = []
     direct_copies = copy_plan or {}
+    alias_map = copy_aliases or {}
     for key in sorted(keys):
         if key in direct_copies:
             expected = update(direct_copies[key])
             tol = (0.0 if rtol is None else rtol, 0.0 if atol is None else atol)
+            for alias_key in alias_map.get(key, ()):
+                if issue := _compare(
+                    alias_key,
+                    expected,
+                    update(alias_key),
+                    0.0,
+                    0.0,
+                    allow_rounding_warning=False,
+                    respect_explicit_tol=False,
+                ):
+                    issues.append(
+                        Finding(
+                            "values",
+                            key,
+                            f"Adapter alias {alias_key!r} disagrees with primary saved tensor {direct_copies[key]!r} ({issue.detail})",
+                        )
+                    )
             if issue := _compare(
                 key,
                 expected,

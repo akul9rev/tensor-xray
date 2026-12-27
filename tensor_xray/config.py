@@ -17,6 +17,7 @@ from .header import (
     _connection_scope,
     _content_encoding,
     _fetch_with_retry,
+    _redact_url,
     _reject_json_constant,
     _unique,
     is_hf_spec,
@@ -347,6 +348,11 @@ def _parse_config_dict(data: Any) -> AdapterConfig:
                 )
             _validate_pattern_key("alpha_pattern", str(k))
             alpha_pattern[str(k)] = float(v)
+    bias_val = _opt_str(data, "bias", default="none") or "none"
+    if bias_val not in {"none", "all", "lora_only"}:
+        raise ValueError(
+            f"adapter_config.json field 'bias' must be one of 'none', 'all', or 'lora_only' (got {bias_val!r})"
+        )
     return AdapterConfig(
         peft_type=_opt_str(data, "peft_type"),
         base_model_name_or_path=_opt_str(data, "base_model_name_or_path"),
@@ -355,7 +361,7 @@ def _parse_config_dict(data: Any) -> AdapterConfig:
         use_rslora=_opt_bool(data, "use_rslora"),
         use_dora=_opt_bool(data, "use_dora"),
         fan_in_fan_out=_opt_bool(data, "fan_in_fan_out"),
-        bias=_opt_str(data, "bias", default="none") or "none",
+        bias=bias_val,
         target_modules=targets,
         modules_to_save=modules_to_save,
         rank_pattern=rank_pattern,
@@ -378,14 +384,16 @@ def load_adapter_config(source: str | Path) -> AdapterConfig:
             try:
                 if status != 200:
                     raise HTTPError(
-                        text,
+                        _redact_url(text),
                         status,
                         f"HTTP {status} fetching adapter_config.json",
                         headers,
                         None,
                     )
                 if _content_encoding(headers) != "identity":
-                    raise ValueError(f"Expected uncompressed 200 response for {text!r}")
+                    raise ValueError(
+                        f"Expected uncompressed 200 response for {_redact_url(text)!r}"
+                    )
                 raw = resp.read(LIMIT + 1)
                 completed = len(raw) <= LIMIT
             finally:

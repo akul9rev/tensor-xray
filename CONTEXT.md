@@ -256,3 +256,11 @@ Append the dated record before each handoff. Include failed experiments and corr
 - Probed real PEFT `0.15.2` exports for nested `nn.Sequential` heads and combined `modules_to_save` + `bias="all"` (which emit `.original_module.` frozen backups alongside both canonical and `.modules_to_save.` trained bias aliases).
 - Fixed `checks._plan_merge()` with `_matches_saved_module()`, `_is_original_module_backup()`, extended `_resolve_saved_target()`, alias reconciliation, and completeness checks emitting `incomplete_adapter` errors whenever expected `modules_to_save` or `bias="all"` tensors are absent from the adapter.
 - Added permanent regression tests in `tests/test_config_and_lora.py` and `integration/test_peft.py` covering nested sequential heads, combined flat/nested `modules_to_save` + `bias="all"`, omitted merge controls, and truncated/incomplete adapters.
+
+## 2026-12-28 / 30 / Exhaustive self-audit fixes (alias consistency, bias validation, URL redaction, CRLF redirect, worker cap)
+
+- Restored `copy_aliases` in `checks._plan_merge()` so `verify_merge()` rejects corrupted `.modules_to_save.` wrapper aliases that disagree with canonical keys.
+- Validated `adapter_config.json` `bias` strictly in `{"none", "all", "lora_only"}`.
+- Added `header._redact_url()` stripping query/fragment/userinfo from `header.py` and `config.py` error messages (prevents leaking signed URL tokens).
+- Explicitly rejected control characters in HTTP redirect `Location` headers with `ValueError`, and capped remote `ThreadPoolExecutor` workers at `32` in `index.inspect_index()`.
+- Added regression tests in `tests/test_security.py` and `integration/test_peft.py`.

@@ -152,8 +152,8 @@ def inspect_index(source: str, remote: bool, *, max_workers: int = 4) -> Header:
     tensors: dict[str, Tensor] = {}
     root = None if remote else Path(source).parent.resolve(strict=True)
     items = list(groups.items())
-    # Keep local reads sequential and deterministic; parallelize remote shard headers.
-    workers = min(max(1, max_workers), len(items)) if remote else 1
+    # Keep local reads sequential and deterministic; cap concurrent remote fetches at 32.
+    workers = min(max(1, max_workers), 32, len(items)) if remote else 1
     if workers > 1:
         with ThreadPoolExecutor(max_workers=workers) as executor:
             futures = [

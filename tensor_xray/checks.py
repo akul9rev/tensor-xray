@@ -112,9 +112,15 @@ def _resolve_saved_target(base: Header, name: str) -> str | None:
 
 def _plan_merge(
     base: Header, adapter: Header, config: AdapterConfig | None = None
-) -> tuple[dict[str, tuple[str, str]], dict[str, str], list[Finding]]:
+) -> tuple[
+    dict[str, tuple[str, str]],
+    dict[str, str],
+    dict[str, list[str]],
+    list[Finding],
+]:
     pairs: dict[str, dict[str, str]] = {}
     copy_plan: dict[str, str] = {}
+    copy_aliases: dict[str, list[str]] = {}
     issues: list[Finding] = []
     plan: dict[str, tuple[str, str]] = {}
     fan_in_fan_out = bool(config.fan_in_fan_out) if config else False
@@ -204,9 +210,13 @@ def _plan_merge(
                     )
                     continue
                 # PEFT emits both canonical (`head.bias`) and wrapper (`head.modules_to_save.bias`)
-                # keys when combining modules_to_save with bias="all"; prefer the canonical key.
+                # keys when combining modules_to_save with bias="all"; prefer the canonical key
+                # and retain aliases so verify_merge checks consistency across both.
                 if ".modules_to_save." in existing and ".modules_to_save." not in name:
+                    copy_aliases.setdefault(target, []).append(existing)
                     copy_plan[target] = name
+                else:
+                    copy_aliases.setdefault(target, []).append(name)
                 issues.append(
                     Finding(
                         code,
@@ -404,13 +414,13 @@ def _plan_merge(
                             "Expected trained bias tensor (adapter_config.json bias='all') is missing from adapter",
                         )
                     )
-    return plan, copy_plan, issues
+    return plan, copy_plan, copy_aliases, issues
 
 
 def _plan(
     base: Header, adapter: Header, config: AdapterConfig | None = None
 ) -> tuple[dict[str, tuple[str, str]], list[Finding]]:
-    plan, _, issues = _plan_merge(base, adapter, config=config)
+    plan, _, _, issues = _plan_merge(base, adapter, config=config)
     return plan, issues
 
 

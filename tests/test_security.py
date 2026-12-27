@@ -160,3 +160,55 @@ class Security(unittest.TestCase):
             _abort_response(resp)
             resp.close.assert_called_once()
             close_mock.assert_called_once_with(("https", "example.org", 443))
+
+    def test_signed_url_redacted_and_crlf_redirect_rejected(self):
+        from tensor_xray.header import _pooled_request, _redact_url
+
+        self.assertEqual(
+            _redact_url(
+                "https://user:pass@example.org:8443/path?X-Amz-Signature=SEC#f"
+            ),
+            "https://example.org:8443/path",
+        )
+        # load_adapter_config error must never leak query-string signatures.
+        resp_gz = Mock()
+        resp_gz.status = 200
+        resp_gz.headers = {"Content-Encoding": "gzip"}
+        resp_gz.read.return_value = b""
+        with (
+            patch(
+                "tensor_xray.config._fetch_with_retry",
+                return_value=(200, {"Content-Encoding": "gzip"}, resp_gz),
+            ),
+            self.assertRaises(ValueError) as ctx,
+        ):
+            load_adapter_config(
+                "https://example.org/adapter_config.json?X-Amz-Signature=TOPSECRET123"
+            )
+        self.assertNotIn("TOPSECRET123", str(ctx.exception))
+
+        # Redirect Location with CRLF must raise ValueError explicitly.
+        resp_redir = Mock()
+        resp_redir.status = 302
+        resp_redir.getheader.return_value = "https://evil.org/a\r\nX-Inject: 1"
+        resp_redir.read.return_value = b""
+        resp_redir.will_close = False
+        conn = Mock()
+        conn.getresponse.return_value = resp_redir
+        with (
+            patch(
+                "tensor_xray.header._get_pool",
+                return_value={("https", "example.org", 443): conn},
+            ),
+            self.assertRaisesRegex(ValueError, "control characters"),
+        ):
+            _pooled_request("https://example.org/a", {})
+
+        # Invalid bias values in adapter_config.json must be rejected.
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "adapter_config.json"
+            p.write_text(
+                json.dumps({"r": 2, "lora_alpha": 4, "bias": "ALL"}), encoding="utf8"
+            )
+            with self.assertRaisesRegex(ValueError, "field 'bias'"):
+                load_adapter_config(p)

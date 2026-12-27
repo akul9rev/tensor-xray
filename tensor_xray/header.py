@@ -281,6 +281,19 @@ def _drain_and_close(resp: Any, *, key: tuple[str, str, int] | None = None) -> N
             _close_pooled(pool_key)
 
 
+def _redact_url(url: str) -> str:
+    """Strip userinfo, query string, and fragment from URLs before logging or error messages."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return "<invalid-url>"
+    if not parts.scheme or not parts.hostname:
+        return parts.path or "<url>"
+    host = parts.hostname
+    port = f":{parts.port}" if parts.port is not None else ""
+    return f"{parts.scheme}://{host}{port}{parts.path}"
+
+
 def _pooled_request(
     url: str,
     headers: dict[str, str],
@@ -294,7 +307,7 @@ def _pooled_request(
         parts = urlsplit(current)
         scheme = parts.scheme.lower()
         if scheme not in {"http", "https"} or not parts.hostname:
-            raise ValueError(f"Unsupported URL {current!r}")
+            raise ValueError(f"Unsupported URL {_redact_url(current)!r}")
         port = parts.port or (443 if scheme == "https" else 80)
         key = (scheme, parts.hostname.lower(), port)
         target = parts.path or "/"
@@ -339,10 +352,14 @@ def _pooled_request(
                 resp._txray_pool_key = key  # type: ignore[attr-defined]
                 return resp
             _drain_and_close(resp, key=key)
+            if _has_control_chars(location):
+                raise ValueError("Refusing redirect containing control characters")
             next_url = urljoin(current, location)
+            if _has_control_chars(next_url):
+                raise ValueError("Refusing redirect containing control characters")
             next_scheme = urlsplit(next_url).scheme.lower()
             if next_scheme not in {"http", "https"}:
-                raise ValueError(f"Refusing redirect to {next_url!r}")
+                raise ValueError(f"Refusing redirect to {_redact_url(next_url)!r}")
             if sent_auth and next_scheme != "https":
                 raise ValueError(
                     "Refusing insecure HTTPS-to-HTTP redirect for authenticated request"
