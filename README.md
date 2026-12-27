@@ -2,6 +2,7 @@
 
 **Catch incompatible LoRA adapters, silent merge bugs, and broken PyTorch reloads — before you download gigabytes or waste a training run.**
 
+[![CPU tests](https://github.com/akul9rev/tensor-xray/actions/workflows/tests.yml/badge.svg)](https://github.com/akul9rev/tensor-xray/actions/workflows/tests.yml)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Status: Alpha](https://img.shields.io/badge/status-0.1.0a4-orange.svg)](CHANGELOG.md)
