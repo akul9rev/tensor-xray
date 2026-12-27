@@ -152,9 +152,32 @@ class Export(unittest.TestCase):
                     merged_state = reloaded.merge_and_unload().state_dict()
                     save_file(merged_state, merged)
 
-                    # Valid merge must pass cleanly (no false rejection).
+                    # Valid merge matches saved config precedence AND warns about conflicting patterns.
                     ok = verify_merge(base, adapter, merged)
                     self.assertEqual([i for i in ok if i.severity == "error"], [])
+                    self.assertTrue(
+                        any(
+                            i.code == "ambiguous_pattern" and i.severity == "warning"
+                            for i in ok
+                        ),
+                        f"Expected ambiguous_pattern warning for {alpha_pattern}, got {ok}",
+                    )
+                    # Explicit scale disambiguates alpha_pattern conflict.
+                    disambig = verify_merge(
+                        base,
+                        adapter,
+                        merged,
+                        scale=expected_scale
+                        if expected_scale == 2.0
+                        else (2.0 / (2.0**0.5) if use_rslora else 2.0),
+                    )
+                    self.assertFalse(
+                        any(
+                            i.code == "ambiguous_pattern"
+                            and "alpha_pattern" in i.detail
+                            for i in disambig
+                        )
+                    )
 
                     # Intentionally doubled LoRA update must ALWAYS be rejected!
                     bad_state = {
@@ -197,17 +220,14 @@ class Export(unittest.TestCase):
             self.assertIsNotNone(parsed)
             assert parsed is not None
             self.assertEqual(parsed.expected_rank("base_model.model.zblock.proj"), 4)
-            self.assertEqual(
-                [
-                    i
-                    for i in check_lora(inspect(base), inspect(adapter), config=parsed)
-                    if i.severity == "error"
-                ],
-                [],
-            )
+            rank_findings = check_lora(inspect(base), inspect(adapter), config=parsed)
+            self.assertEqual([i for i in rank_findings if i.severity == "error"], [])
+            self.assertTrue(any(i.code == "ambiguous_pattern" for i in rank_findings))
 
-        # Real PEFT modules_to_save and bias="all" emit explicit compatibility warnings.
-        for label, kw, expected_code in [
+        # Real PEFT modules_to_save and bias="all" with modified trainable parameters:
+        # - Correct merge must pass cleanly (0 errors, 0 warnings).
+        # - Omitting trained head/bias updates must FAIL with values errors.
+        for label, kw, expected_code, changed_keys in [
             (
                 "modules_to_save",
                 {
@@ -217,33 +237,72 @@ class Export(unittest.TestCase):
                     "modules_to_save": ["head"],
                 },
                 "modules_to_save",
+                {"head.weight", "head.bias"},
             ),
             (
                 "bias_all",
                 {"r": 2, "lora_alpha": 4, "target_modules": ["proj"], "bias": "all"},
-                "bias_unsupported",
+                "bias_override",
+                {"head.bias", "proj.bias"},
             ),
         ]:
-            with (
-                self.subTest(peft_feature=label),
-                tempfile.TemporaryDirectory() as directory,
-            ):
-                root = Path(directory)
-                base = root / "base.safetensors"
-                adapter_dir = root / "adapter"
-                adapter = adapter_dir / "adapter_model.safetensors"
-                m = torch.nn.Module()
-                m.proj = torch.nn.Linear(4, 4, bias=True)
-                m.head = torch.nn.Linear(4, 2, bias=True)
-                save_file(m.state_dict(), base)
-                w = get_peft_model(m, LoraConfig(**kw))
-                w.save_pretrained(adapter_dir, safe_serialization=True)
-                parsed = discover_adapter_config(adapter)
-                findings = check_lora(inspect(base), inspect(adapter), config=parsed)
-                self.assertTrue(
-                    any(
-                        i.code == expected_code and i.severity == "warning"
-                        for i in findings
-                    ),
-                    f"Expected {expected_code} warning for {label}, got {findings}",
-                )
+            for seed in (0, 1, 2):
+                with (
+                    self.subTest(peft_feature=label, seed=seed),
+                    tempfile.TemporaryDirectory() as directory,
+                    torch.random.fork_rng(devices=[]),
+                ):
+                    torch.manual_seed(seed)
+                    root = Path(directory)
+                    base = root / "base.safetensors"
+                    merged = root / "merged.safetensors"
+                    omitted = root / "omitted.safetensors"
+                    adapter_dir = root / "adapter"
+                    adapter = adapter_dir / "adapter_model.safetensors"
+                    m = torch.nn.Module()
+                    m.proj = torch.nn.Linear(4, 4, bias=True)
+                    m.head = torch.nn.Linear(4, 2, bias=True)
+                    orig_sd = {k: v.detach().clone() for k, v in m.state_dict().items()}
+                    save_file(orig_sd, base)
+                    w = get_peft_model(m, LoraConfig(**kw))
+                    with torch.no_grad():
+                        for pname, param in w.named_parameters():
+                            if param.requires_grad:
+                                param.add_(0.25 if "lora_" not in pname else 0.3)
+                    w.save_pretrained(adapter_dir, safe_serialization=True)
+                    parsed = discover_adapter_config(adapter)
+                    findings = check_lora(
+                        inspect(base), inspect(adapter), config=parsed
+                    )
+                    self.assertTrue(
+                        any(
+                            i.code == expected_code and i.severity == "warning"
+                            for i in findings
+                        ),
+                        f"Expected {expected_code} warning for {label}, got {findings}",
+                    )
+                    from peft import PeftModel
+
+                    m2 = torch.nn.Module()
+                    m2.proj = torch.nn.Linear(4, 4, bias=True)
+                    m2.head = torch.nn.Linear(4, 2, bias=True)
+                    m2.load_state_dict(orig_sd)
+                    merged_sd = (
+                        PeftModel.from_pretrained(m2, adapter_dir)
+                        .merge_and_unload()
+                        .state_dict()
+                    )
+                    save_file(merged_sd, merged)
+                    self.assertEqual(verify_merge(base, adapter, merged), [])
+
+                    # Omit trained head/bias updates while keeping merged LoRA proj.weight.
+                    omitted_sd = {
+                        k: (orig_sd[k] if k in changed_keys else v)
+                        for k, v in merged_sd.items()
+                    }
+                    save_file(omitted_sd, omitted)
+                    bad = verify_merge(base, adapter, omitted)
+                    self.assertEqual(
+                        {(i.code, i.tensor, i.severity) for i in bad},
+                        {("values", k, "error") for k in changed_keys},
+                    )

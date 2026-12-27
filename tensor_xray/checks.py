@@ -77,10 +77,24 @@ def _prefix_hint(base: Header, module: str) -> str:
     return ""
 
 
-def _plan(
+def _resolve_saved_target(base: Header, name: str) -> str | None:
+    """Map a PEFT saved module or trained bias key to a unique base tensor key."""
+    clean = name.removeprefix("base_model.model.")
+    candidates: set[str] = {name, clean}
+    # PEFT wraps LoRA linear layers' original bias under `.base_layer.bias`.
+    candidates.add(clean.replace(".base_layer.", "."))
+    # Handle explicit `.modules_to_save.<adapter_name>.` wrappers if present.
+    stripped = re.sub(r"\.modules_to_save\.[^.]+\.", ".", clean)
+    candidates.add(stripped)
+    matches = candidates.intersection(base.tensors)
+    return matches.pop() if len(matches) == 1 else None
+
+
+def _plan_merge(
     base: Header, adapter: Header, config: AdapterConfig | None = None
-) -> tuple[dict[str, tuple[str, str]], list[Finding]]:
+) -> tuple[dict[str, tuple[str, str]], dict[str, str], list[Finding]]:
     pairs: dict[str, dict[str, str]] = {}
+    copy_plan: dict[str, str] = {}
     issues: list[Finding] = []
     plan: dict[str, tuple[str, str]] = {}
     fan_in_fan_out = bool(config.fan_in_fan_out) if config else False
@@ -110,6 +124,9 @@ def _plan(
                 if m
             )
         )
+        is_trained_bias = (
+            config is not None and config.bias != "none" and name.endswith(".bias")
+        )
         if name.endswith(".lora_magnitude_vector"):
             issues.append(
                 Finding(
@@ -118,21 +135,51 @@ def _plan(
                     "DoRA magnitude vector detected; standard linear LoRA merge math does not apply",
                 )
             )
-        elif is_saved_module:
-            issues.append(
-                Finding(
-                    "modules_to_save",
-                    name,
-                    "Non-LoRA saved module detected (modules_to_save); verify_merge checks linear LoRA A/B pairs only",
-                    severity="warning",
-                )
+        elif is_saved_module or is_trained_bias:
+            code = "modules_to_save" if is_saved_module else "bias_override"
+            label = (
+                "modules_to_save tensor"
+                if is_saved_module
+                else f"trained bias tensor (bias={config.bias!r})"
+                if config is not None
+                else "trained bias tensor"
             )
-        elif config is not None and config.bias != "none" and name.endswith(".bias"):
+            target = _resolve_saved_target(base, name)
+            if target is None:
+                issues.append(
+                    Finding(
+                        "target",
+                        name,
+                        f"Could not map {label} to a unique base checkpoint tensor",
+                    )
+                )
+                continue
+            src_info = adapter.tensors[name]
+            dst_info = base.tensors[target]
+            if src_info.shape != dst_info.shape or src_info.dtype != dst_info.dtype:
+                issues.append(
+                    Finding(
+                        "layout",
+                        target,
+                        f"{label} {name!r} ({src_info.shape} {src_info.dtype}) does not match base ({dst_info.shape} {dst_info.dtype})",
+                    )
+                )
+                continue
+            if target in copy_plan:
+                issues.append(
+                    Finding(
+                        "duplicate_target",
+                        target,
+                        f"Multiple saved tensors target {target!r}",
+                    )
+                )
+                continue
+            copy_plan[target] = name
             issues.append(
                 Finding(
-                    "bias_unsupported",
+                    code,
                     name,
-                    f"Trained bias tensor detected (adapter_config.json bias={config.bias!r}); Tensor X-Ray verifies linear LoRA A/B weights only",
+                    f"Saved {label} maps to {target!r} (verified directly against adapter tensor during verify_merge)",
                     severity="warning",
                 )
             )
@@ -168,7 +215,7 @@ def _plan(
                 )
             )
 
-    if not pairs:
+    if not pairs and not copy_plan:
         issues.append(Finding("no_pairs", "adapter", "No standard LoRA matrices found"))
 
     for module, pair in pairs.items():
@@ -228,7 +275,7 @@ def _plan(
                 )
             )
             continue
-        if name in plan:
+        if name in plan or name in copy_plan:
             issues.append(
                 Finding("duplicate_target", name, "Multiple pairs target this weight")
             )
@@ -244,6 +291,16 @@ def _plan(
                 )
             )
         if config is not None:
+            for field_name, conflict_matches in config.pattern_conflicts(module):
+                desc = ", ".join(f"{p!r}={v}" for p, v in conflict_matches)
+                issues.append(
+                    Finding(
+                        "ambiguous_pattern",
+                        name,
+                        f"Overlapping {field_name} keys match with conflicting values ({desc}); PEFT save_pretrained() can reorder keys and change scaling. Use non-overlapping keys or pass --scale explicitly",
+                        severity="warning",
+                    )
+                )
             expected_rank = config.expected_rank(module)
             if expected_rank is not None and a.shape[0] != expected_rank:
                 issues.append(
@@ -266,6 +323,13 @@ def _plan(
                         severity="warning",
                     )
                 )
+    return plan, copy_plan, issues
+
+
+def _plan(
+    base: Header, adapter: Header, config: AdapterConfig | None = None
+) -> tuple[dict[str, tuple[str, str]], list[Finding]]:
+    plan, _, issues = _plan_merge(base, adapter, config=config)
     return plan, issues
 
 

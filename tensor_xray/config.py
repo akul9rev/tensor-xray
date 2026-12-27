@@ -151,31 +151,57 @@ class AdapterConfig:
     rank_pattern: dict[str, int] = field(default_factory=dict)
     alpha_pattern: dict[str, float] = field(default_factory=dict)
 
-    def _lookup_pattern(self, table: dict[str, Any], module: str) -> Any:
-        """Match PEFT get_pattern_key semantics: first matching key in insertion order wins."""
+    def overlapping_matches(
+        self, table: dict[str, Any], module: str
+    ) -> list[tuple[str, Any]]:
+        """Return all matching (pattern, value) pairs for module in insertion order."""
         clean = module.removeprefix("base_model.model.")
+        matches: list[tuple[str, Any]] = []
         for pattern, value in table.items():
             if not pattern:
                 continue
-            if clean == pattern or clean.endswith("." + pattern):
-                return value
-            if not _is_safe_regex(pattern) or len(clean) > _MAX_MODULE_REGEX_LEN:
-                continue
-            try:
-                regex = (
-                    pattern
-                    if pattern.startswith(("^", ".*"))
-                    else rf"(?:.*\.)?(?:{pattern})"
-                )
-                if re.fullmatch(regex, clean):
-                    return value
-            except re.error:
-                continue
+            matched = clean == pattern or clean.endswith("." + pattern)
+            if not matched:
+                if not _is_safe_regex(pattern) or len(clean) > _MAX_MODULE_REGEX_LEN:
+                    continue
+                try:
+                    regex = (
+                        pattern
+                        if pattern.startswith(("^", ".*"))
+                        else rf"(?:.*\.)?(?:{pattern})"
+                    )
+                    matched = re.fullmatch(regex, clean) is not None
+                except re.error:
+                    continue
+            if matched:
+                matches.append((pattern, value))
+        return matches
+
+    def _lookup_pattern(self, table: dict[str, Any], module: str) -> Any:
+        """Match PEFT get_pattern_key semantics: first matching key in insertion order wins."""
+        matches = self.overlapping_matches(table, module)
+        if matches:
+            return matches[0][1]
+        clean = module.removeprefix("base_model.model.")
         if clean in table:
             return table[clean]
         if module in table:
             return table[module]
         return None
+
+    def pattern_conflicts(self, module: str) -> list[tuple[str, list[tuple[str, Any]]]]:
+        """Return overlapping pattern fields whose matching keys assign conflicting values."""
+        conflicts: list[tuple[str, list[tuple[str, Any]]]] = []
+        for field_name, table in (
+            ("alpha_pattern", self.alpha_pattern),
+            ("rank_pattern", self.rank_pattern),
+        ):
+            if len(table) < 2:
+                continue
+            matches = self.overlapping_matches(table, module)
+            if len({value for _, value in matches}) > 1:
+                conflicts.append((field_name, matches))
+        return conflicts
 
     def expected_rank(self, module: str) -> int | None:
         override = self._lookup_pattern(self.rank_pattern, module)

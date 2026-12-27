@@ -396,7 +396,9 @@ class ConfigAndDiagnostics(unittest.TestCase):
         base = Header(
             {
                 "proj.weight": Tensor((4, 4), "F32"),
+                "proj.bias": Tensor((4,), "F32"),
                 "head.weight": Tensor((2, 4), "F32"),
+                "head.bias": Tensor((2,), "F32"),
             },
             100,
             50,
@@ -425,7 +427,34 @@ class ConfigAndDiagnostics(unittest.TestCase):
         )
         self.assertEqual(
             by_tensor["base_model.model.proj.base_layer.bias"],
-            ("bias_unsupported", "warning"),
+            ("bias_override", "warning"),
+        )
+
+        # Conflicting overlapping patterns emit ambiguous_pattern warnings; equal values do not.
+        zb_base = Header({"zblock.proj.weight": Tensor((4, 4), "F32")}, 100, 50)
+        zb_ad = Header(
+            {
+                "base_model.model.zblock.proj.lora_A.weight": Tensor((2, 4), "F32"),
+                "base_model.model.zblock.proj.lora_B.weight": Tensor((4, 2), "F32"),
+            },
+            100,
+            50,
+        )
+        conflict_findings = check_lora(zb_base, zb_ad, config=cfg_alpha_sub)
+        self.assertTrue(
+            any(
+                f.code == "ambiguous_pattern" and f.severity == "warning"
+                for f in conflict_findings
+            )
+        )
+        same_val_cfg = AdapterConfig(
+            r=2, lora_alpha=2, alpha_pattern={"proj": 4, "zblock.proj": 4}
+        )
+        self.assertFalse(
+            any(
+                f.code == "ambiguous_pattern"
+                for f in check_lora(zb_base, zb_ad, config=same_val_cfg)
+            )
         )
 
     def test_auth_headers_require_https_and_block_downgrade(self):

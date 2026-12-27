@@ -244,3 +244,9 @@ Append the dated record before each handoff. Include failed experiments and corr
 - Preserved complex imaginary components in `runtime._compute_diff_metrics()` using `complex128` magnitude math (zero `ComplexWarning`, accurate diff metrics).
 - Classified real PEFT `modules_to_save` saved modules (via `config.modules_to_save`) and `bias != "none"` trained biases as explicit `modules_to_save` / `bias_unsupported` warnings in `checks._plan()`.
 - Bumped version to `0.1.0a5` (including all `21e7fdc` security hardening fixes not in published `0.1.0a4`), updated `bug_report.md`, `README.md`, `CHANGELOG.md`, and added unit + real PEFT regression tests.
+
+## 2026-12-28 / 28 / 0.1.0a5 audit remediation (trained heads/bias verification, conflicting overlapping patterns, pip-audit CI)
+
+- Added `checks._plan_merge()` + `_resolve_saved_target()` mapping `modules_to_save` and `bias="all"` trained tensors (handling `.base_layer.bias` and `.modules_to_save.<adapter>.`) to unique base keys. `verify_merge()` now verifies those tensors **directly** against the saved adapter values (valid merges return `[]`; omitted/corrupted trained heads or biases fail with `values` errors). Unmappable or mismatched saved tensors fail loudly with `error`.
+- Added `AdapterConfig.overlapping_matches()` and `pattern_conflicts()` detecting conflicting overlapping `alpha_pattern`/`rank_pattern` keys and emitting `ambiguous_pattern` warnings (fails under `--strict`; explicit `--scale` disambiguates `alpha_pattern`). Verified against real PEFT `0.15.2` confirming `save_pretrained()` reorders `{'zblock.proj': 8, 'proj': 4}` to `{'proj': 4, 'zblock.proj': 8}`.
+- Added `dependency-audit` (`pip-audit`) job to `.github/workflows/tests.yml` scanning resolved `.[cli,verify]` dependencies.

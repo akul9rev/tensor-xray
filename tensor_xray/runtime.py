@@ -8,7 +8,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from .checks import Finding, _plan, diff
+from .checks import Finding, _plan_merge, diff
 from .config import AdapterConfig, discover_adapter_config, load_adapter_config
 from .header import inspect, is_index, is_url, resolve_source
 from .index import read_local_weight_map
@@ -781,7 +781,24 @@ def _verify_files(
 ) -> list[Finding]:
     original = inspect(base)
     adapter_hdr = inspect(adapter)
-    plan, issues = _plan(original, adapter_hdr, config=config)
+    plan, copy_plan, raw_issues = _plan_merge(original, adapter_hdr, config=config)
+    mapped_sources = set(copy_plan.values())
+    issues: list[Finding] = []
+    for item in raw_issues:
+        # Suppress preflight-only warnings for tensors verified directly below.
+        if (
+            item.code in {"modules_to_save", "bias_override"}
+            and item.tensor in mapped_sources
+        ):
+            continue
+        # Explicit --scale disambiguates alpha_pattern conflicts.
+        if (
+            scale is not None
+            and item.code == "ambiguous_pattern"
+            and "alpha_pattern" in item.detail
+        ):
+            continue
+        issues.append(item)
     for change in diff(original, inspect(merged)):
         if change.code == "added" and ".lora_" in change.tensor:
             change = Finding(
@@ -846,6 +863,7 @@ def _verify_files(
                 rtol,
                 atol,
                 fan_in_fan_out=bool(config.fan_in_fan_out) if config else False,
+                copy_plan=copy_plan,
             )
         )
     return issues
@@ -862,11 +880,26 @@ def _verify_values(
     atol: float | None,
     *,
     fan_in_fan_out: bool = False,
+    copy_plan: dict[str, str] | None = None,
 ) -> list[Finding]:
     import torch
 
     issues: list[Finding] = []
+    direct_copies = copy_plan or {}
     for key in sorted(keys):
+        if key in direct_copies:
+            expected = update(direct_copies[key])
+            tol = (0.0 if rtol is None else rtol, 0.0 if atol is None else atol)
+            if issue := _compare(
+                key,
+                expected,
+                output(key),
+                *tol,
+                allow_rounding_warning=False,
+                respect_explicit_tol=bool(rtol or atol),
+            ):
+                issues.append(issue)
+            continue
         w = source(key)
         base_for_diag = None
         raw_delta_factory: Callable[[], Any] | None = None
