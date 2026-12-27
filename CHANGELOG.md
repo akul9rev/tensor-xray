@@ -36,6 +36,10 @@ All notable changes to Tensor X-Ray are documented in this file.
 - Applied `--summary`, `--filter`, and `--limit` consistently before rendering JSON/fallback/Rich output.
 - Separated wheel vs. source-checkout quickstarts in `README.md`.
 - Enforced CI, PEFT integration, and tag-version checks as required gates in `release.yml` before PyPI publishing.
+- Caught spurious weight changes when the expected LoRA update is zero (`exp_norm == 0`) and reduced delta-check peak RAM via in-place subtraction.
+- Fixed concurrent `_connection_scope()` socket cleanup race, bounded redirect/error body drains (64 KiB), evicted `Connection: close` sockets from pool, and closed remote `adapter_config.json` keep-alive sockets deterministically.
+- Rejected `.`/`..` traversal segments in `hf:` shorthand while preserving `/` in branch refs (e.g. `refs/heads/main`).
+- Added consistent transient retries on remote index JSON reads and validated `--limit >= 0` / `--workers >= 1`.
 
 ## 0.1.0a3
 - Added tolerance/scale validation, interrupted-response CLI handling, `benchmark.py`, `MANIFEST.in`, and `release_check.py`.

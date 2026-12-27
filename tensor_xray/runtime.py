@@ -229,15 +229,16 @@ def _compare(
                 f"Weight is identical to base despite representable update ({_format_metrics(metrics)})",
                 metrics=metrics,
             )
-        # Inspect the delta directly so small reversed/doubled/partial updates
+        # Inspect the delta directly so small reversed/doubled/partial/spurious updates
         # cannot hide inside tolerances scaled to the full base weight.
         exp_f = expected.to(
             torch.float64 if expected.dtype == torch.float64 else torch.float32
         )
         act_f = actual_det.to(exp_f.dtype)
         base_f = base_dev.to(exp_f.dtype)
-        exp_delta = exp_f - base_f
-        act_delta = act_f - base_f
+        exp_delta = exp_f.sub_(base_f)
+        act_delta = act_f.sub_(base_f)
+        del base_f
         exp_norm = float(exp_delta.norm().item())
         act_norm = float(act_delta.norm().item())
         if exp_norm > 0:
@@ -247,18 +248,21 @@ def _compare(
                 if act_norm > 0
                 else 0.0
             )
-            if cosine < 0.85 or abs(ratio - 1.0) > 0.15:
-                metrics = _compute_diff_metrics(
-                    expected, actual_det, rtol, atol, base_weight=base_dev
-                )
+            bad_delta = cosine < 0.85 or abs(ratio - 1.0) > 0.15
+        else:
+            bad_delta = act_norm > 0
+        del exp_delta, act_delta
+        if bad_delta:
+            metrics = _compute_diff_metrics(
+                expected, actual_det, rtol, atol, base_weight=base_dev
+            )
+            if allow_rounding_warning and raw_delta_factory is not None:
+                raw_delta = raw_delta_factory().to(actual.device)
+                has_nonzero_raw = bool(raw_delta.any().item())
                 if (
-                    allow_rounding_warning
-                    and raw_delta_factory is not None
-                    and _is_vanished_to_rounding(
-                        expected,
-                        base_dev,
-                        raw_delta_factory().to(actual.device),
-                    )
+                    has_nonzero_raw
+                    and _is_vanished_to_rounding(expected, base_dev, raw_delta)
+                    and _is_native_rounding(expected, actual_det, base_dev, raw_delta)
                 ):
                     return Finding(
                         "rounding",
@@ -267,12 +271,12 @@ def _compare(
                         severity="warning",
                         metrics=metrics,
                     )
-                return Finding(
-                    "values",
-                    name,
-                    f"Merged update disagrees with expected LoRA delta ({_format_metrics(metrics)})",
-                    metrics=metrics,
-                )
+            detail_msg = (
+                f"Unexpected change where expected update is zero ({_format_metrics(metrics)})"
+                if exp_norm == 0
+                else f"Merged update disagrees with expected LoRA delta ({_format_metrics(metrics)})"
+            )
+            return Finding("values", name, detail_msg, metrics=metrics)
     equal = (
         torch.allclose(actual.detach(), expected, rtol=rtol, atol=atol)
         if (rtol or atol) and (expected.is_floating_point() or expected.is_complex())

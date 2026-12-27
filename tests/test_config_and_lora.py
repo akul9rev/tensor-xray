@@ -495,3 +495,45 @@ class ConfigAndDiagnostics(unittest.TestCase):
                 self.assertEqual(
                     main(["--json", "lora", str(file), str(adapter), "--strict"]), 1
                 )
+
+            # Negative --limit and non-positive --workers must fail cleanly with JSON exit 2.
+            for bad_args in [
+                ["--json", "inspect", str(file), "--limit", "-1"],
+                ["--json", "inspect", str(file), "--workers", "0"],
+            ]:
+                with (
+                    self.subTest(bad_args=bad_args),
+                    redirect_stdout(io.StringIO()) as err_out,
+                    self.assertRaises(SystemExit) as ctx,
+                ):
+                    main(bad_args)
+                self.assertEqual(ctx.exception.code, 2)
+                self.assertEqual(json.loads(err_out.getvalue())["status"], "error")
+
+    def test_hf_traversal_rejected_and_branch_slash_preserved(self):
+        for bad_spec in ["hf:../repo", "hf:org/..", "hf:org/repo@../main"]:
+            with self.subTest(spec=bad_spec), self.assertRaises(ValueError):
+                resolve_source(bad_spec)
+
+        with patch("tensor_xray.header._url_exists", return_value=True):
+            resolved = resolve_source("hf:org/repo@refs/heads/main")
+        self.assertEqual(
+            resolved,
+            "https://huggingface.co/org/repo/resolve/refs/heads/main/model.safetensors.index.json",
+        )
+
+    def test_connection_scope_reference_counted(self):
+        from tensor_xray.header import _connection_scope
+
+        closed = []
+        with (
+            patch(
+                "tensor_xray.header._close_all_pooled",
+                side_effect=lambda: closed.append(1),
+            ),
+            _connection_scope(),
+        ):
+            with _connection_scope():
+                pass
+            self.assertEqual(closed, [])
+        self.assertEqual(closed, [1])

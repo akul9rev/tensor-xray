@@ -14,8 +14,8 @@ from .header import (
     Header,
     _auth_headers,
     _content_encoding,
+    _fetch_with_retry,
     _inspect_file,
-    _pooled_request,
     _reject_json_constant,
     _unique,
 )
@@ -37,12 +37,11 @@ def _read_index(source: str, remote: bool) -> tuple[dict[str, str], int]:
                     raise ValueError("Expected an uncompressed index response")
                 raw = response.read(LIMIT + 1)
         else:
-            response = _pooled_request(source, headers, timeout=15)
+            status, resp_headers, response = _fetch_with_retry(
+                source, headers, timeout=15
+            )
             try:
-                if (
-                    response.status != 200
-                    or _content_encoding(response.headers) != "identity"
-                ):
+                if status != 200 or _content_encoding(resp_headers) != "identity":
                     raise ValueError("Expected an uncompressed index response")
                 raw = response.read(LIMIT + 1)
             finally:

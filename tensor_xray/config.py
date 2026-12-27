@@ -13,6 +13,7 @@ from urllib.parse import urljoin
 
 from .header import (
     LIMIT,
+    _connection_scope,
     _content_encoding,
     _fetch_with_retry,
     _reject_json_constant,
@@ -203,31 +204,34 @@ def _parse_config_dict(data: Any) -> AdapterConfig:
 def load_adapter_config(source: str | Path) -> AdapterConfig:
     """Load an adapter_config.json from a local file, directory, URL, or hf: spec."""
     text = str(source)
-    if is_hf_spec(text):
-        resolved = resolve_source(text)
-        text = urljoin(resolved, "adapter_config.json")
-    if is_url(text):
-        status, headers, resp = _fetch_with_retry(text, {"Accept-Encoding": "identity"})
-        try:
-            if status != 200:
-                raise HTTPError(
-                    text,
-                    status,
-                    f"HTTP {status} fetching adapter_config.json",
-                    headers,
-                    None,
-                )
-            if _content_encoding(headers) != "identity":
-                raise ValueError(f"Expected uncompressed 200 response for {text!r}")
-            raw = resp.read(LIMIT + 1)
-        finally:
-            resp.close()
-    else:
-        path = Path(text)
-        if path.is_dir():
-            path = path / "adapter_config.json"
-        with path.open("rb") as stream:
-            raw = stream.read(LIMIT + 1)
+    with _connection_scope():
+        if is_hf_spec(text):
+            resolved = resolve_source(text)
+            text = urljoin(resolved, "adapter_config.json")
+        if is_url(text):
+            status, headers, resp = _fetch_with_retry(
+                text, {"Accept-Encoding": "identity"}
+            )
+            try:
+                if status != 200:
+                    raise HTTPError(
+                        text,
+                        status,
+                        f"HTTP {status} fetching adapter_config.json",
+                        headers,
+                        None,
+                    )
+                if _content_encoding(headers) != "identity":
+                    raise ValueError(f"Expected uncompressed 200 response for {text!r}")
+                raw = resp.read(LIMIT + 1)
+            finally:
+                resp.close()
+        else:
+            path = Path(text)
+            if path.is_dir():
+                path = path / "adapter_config.json"
+            with path.open("rb") as stream:
+                raw = stream.read(LIMIT + 1)
     if len(raw) > LIMIT:
         raise ValueError("adapter_config.json exceeds 16 MiB")
     try:
@@ -245,16 +249,17 @@ def discover_adapter_config(adapter_source: str | Path) -> AdapterConfig | None:
     """Locate a sibling adapter_config.json. Return None only if absent; raise if invalid."""
     text = str(adapter_source)
     if is_hf_spec(text):
-        resolved = resolve_source(text)
-        candidate = urljoin(resolved, "adapter_config.json")
-        try:
-            return load_adapter_config(candidate)
-        except HTTPError as exc:
-            code = exc.code
-            exc.close()
-            if code in {404, 410}:
-                return None
-            raise
+        with _connection_scope():
+            resolved = resolve_source(text)
+            candidate = urljoin(resolved, "adapter_config.json")
+            try:
+                return load_adapter_config(candidate)
+            except HTTPError as exc:
+                code = exc.code
+                exc.close()
+                if code in {404, 410}:
+                    return None
+                raise
     if is_url(text):
         candidate = urljoin(text, "adapter_config.json")
         try:

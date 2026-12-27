@@ -313,6 +313,28 @@ class Numerical(unittest.TestCase):
                         self.assertEqual(issues[0].code, "values")
                         self.assertEqual(issues[0].severity, "error")
 
+    def test_spurious_change_when_expected_update_is_zero_caught(self):
+        w = torch.ones(4, 4, dtype=torch.bfloat16)
+        a = torch.zeros(1, 4, dtype=torch.bfloat16)
+        b = torch.zeros(4, 1, dtype=torch.bfloat16)
+        # Expected update is literally zero, but buggy output added +1 ULP (0.0078125).
+        spurious = w.clone()
+        spurious[0, 0] = 1.0 + torch.finfo(torch.bfloat16).eps
+        issues = _verify_values(
+            {"w": w},
+            {"w": ("a", "b")},
+            {"w": w}.get,
+            {"a": a, "b": b}.get,
+            {"w": spurious}.get,
+            1.0,
+            None,
+            None,
+        )
+        self.assertEqual(len(issues), 1)
+        self.assertEqual(issues[0].code, "values")
+        self.assertEqual(issues[0].severity, "error")
+        self.assertIn("expected update is zero", issues[0].detail)
+
     def test_optimizer_orphan_and_duplicate_and_storage_alias(self):
         m = torch.nn.Linear(2, 2, bias=False)
         ghost = torch.nn.Parameter(torch.zeros(2, 2))

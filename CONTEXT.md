@@ -179,3 +179,13 @@ Append the dated record before each handoff. Include failed experiments and corr
 - Reordered `README.md` quickstart so wheel installs start with `txray inspect hf:...` and clearly labeled `python -m examples.demo` as source-checkout only.
 - Gated `.github/workflows/release.yml` PyPI publishing on `cpu-and-packaging`, `peft`, and `verify-tag`.
 - Added regression tests covering all findings.
+
+## 2026-12-27 / 19 / Deep self-audit fixes (spurious zero-update delta, memory, socket race, bounded drains, HF traversal, index retries, CLI arg bounds)
+
+- Fixed `exp_norm == 0` blind spot in `runtime._compare`: spurious changes when expected update is zero now fail loudly with `values` error instead of passing inside `rtol`. Also switched delta calculations to in-place `sub_()` to cut peak per-layer RAM during delta checks.
+- Fixed concurrent `_connection_scope()` socket-closing race using reference-counted `_active_scopes`, bounded redirect/retry/HEAD drain reads to 64 KiB, closed redirect responses before reusing pooled connections, and evicted connections when `resp.will_close` or drain truncated.
+- Rejected `.` and `..` path segments in `hf:` shorthand repo/revision strings while preserving `/` in branch refs (e.g., `refs/heads/main`).
+- Switched `index._read_index()` to `_fetch_with_retry()` so remote indexes get consistent transient `429`/`502`/`503`/`504` retries.
+- Wrapped remote `load_adapter_config()` and `hf:` discovery in `_connection_scope()` to prevent leaked keep-alive SSL sockets.
+- Added `--limit >= 0` and `--workers >= 1` validation in `__main__.py`.
+- Added regression tests covering every fix.

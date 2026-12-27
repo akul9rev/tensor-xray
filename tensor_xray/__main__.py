@@ -232,6 +232,20 @@ class _TxrayParser(argparse.ArgumentParser):
         super().error(message)
 
 
+def _nonnegative_int(raw: str) -> int:
+    value = int(raw)
+    if value < 0:
+        raise argparse.ArgumentTypeError("must be >= 0")
+    return value
+
+
+def _positive_int(raw: str) -> int:
+    value = int(raw)
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be >= 1")
+    return value
+
+
 def _build_parser(json_mode: bool = False) -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument(
@@ -261,9 +275,11 @@ def _build_parser(json_mode: bool = False) -> argparse.ArgumentParser:
     p_inspect.add_argument("--summary", action="store_true", help="Show summary only")
     p_inspect.add_argument("--all", action="store_true", help="List every tensor")
     p_inspect.add_argument("--filter", dest="pattern", help="Substring or glob filter")
-    p_inspect.add_argument("--limit", type=int, help="Maximum tensor rows to display")
     p_inspect.add_argument(
-        "--workers", type=int, default=4, help="Remote shard workers"
+        "--limit", type=_nonnegative_int, help="Maximum tensor rows to display"
+    )
+    p_inspect.add_argument(
+        "--workers", type=_positive_int, default=4, help="Remote shard workers"
     )
 
     p_diff = commands.add_parser(
@@ -272,7 +288,9 @@ def _build_parser(json_mode: bool = False) -> argparse.ArgumentParser:
     p_diff._json_mode = json_mode
     p_diff.add_argument("before")
     p_diff.add_argument("after")
-    p_diff.add_argument("--workers", type=int, default=4, help="Remote shard workers")
+    p_diff.add_argument(
+        "--workers", type=_positive_int, default=4, help="Remote shard workers"
+    )
 
     p_lora = commands.add_parser(
         "lora",
@@ -290,7 +308,9 @@ def _build_parser(json_mode: bool = False) -> argparse.ArgumentParser:
     p_lora.add_argument(
         "--strict", action="store_true", help="Exit 1 on warnings as well as errors"
     )
-    p_lora.add_argument("--workers", type=int, default=4, help="Remote shard workers")
+    p_lora.add_argument(
+        "--workers", type=_positive_int, default=4, help="Remote shard workers"
+    )
 
     p_merge = commands.add_parser(
         "merge",

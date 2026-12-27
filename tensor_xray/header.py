@@ -50,6 +50,8 @@ _thread_local = threading.local()
 _pool_lock = threading.Lock()
 _tracked_conns: set[http.client.HTTPConnection] = set()
 _tracked_pools: list[dict[tuple[str, str, int], http.client.HTTPConnection]] = []
+_active_scopes = 0
+_DRAIN_LIMIT = 64 * 1024
 
 
 @dataclass(frozen=True)
@@ -215,14 +217,19 @@ def _close_all_pooled() -> None:
 
 @contextmanager
 def _connection_scope() -> Iterator[None]:
-    """Reuse keep-alive connections within a single top-level inspect call, then close."""
-    depth = getattr(_thread_local, "scope_depth", 0)
-    _thread_local.scope_depth = depth + 1
+    """Reuse keep-alive connections across active calls; close once all callers finish."""
+    global _active_scopes
+    with _pool_lock:
+        _active_scopes += 1
     try:
         yield
     finally:
-        _thread_local.scope_depth = depth
-        if depth == 0:
+        should_close = False
+        with _pool_lock:
+            _active_scopes -= 1
+            if _active_scopes == 0:
+                should_close = True
+        if should_close:
             _close_all_pooled()
 
 
@@ -280,9 +287,13 @@ def _pooled_request(
                     raise
         if resp.status in {301, 302, 303, 307, 308}:
             location = resp.getheader("Location")
-            resp.read()
+            drained = resp.read(_DRAIN_LIMIT + 1)
+            will_close = bool(getattr(resp, "will_close", False))
             if not location:
                 return resp
+            resp.close()
+            if will_close or len(drained) > _DRAIN_LIMIT:
+                _close_pooled(key)
             next_url = urljoin(current, location)
             next_scheme = urlsplit(next_url).scheme.lower()
             if next_scheme not in {"http", "https"}:
@@ -336,7 +347,7 @@ def _fetch_with_retry(
                 continue
             raise
         if status in RETRY_STATUSES and attempt < MAX_RETRIES:
-            resp.read()
+            resp.read(_DRAIN_LIMIT)
             resp.close()
             time.sleep(0.25 * (2**attempt))
             continue
@@ -380,7 +391,7 @@ def _range(
 def _url_exists(url: str) -> bool:
     try:
         status, _, resp = _fetch_with_retry(url, {}, method="HEAD")
-        resp.read()
+        resp.read(_DRAIN_LIMIT)
         resp.close()
         if status == 200:
             return True
@@ -388,7 +399,7 @@ def _url_exists(url: str) -> bool:
             status2, _, resp2 = _fetch_with_retry(
                 url, {"Range": "bytes=0-0", "Accept-Encoding": "identity"}
             )
-            resp2.read()
+            resp2.read(_DRAIN_LIMIT)
             resp2.close()
             return status2 in {200, 206}
         return False
@@ -399,7 +410,7 @@ def _url_exists(url: str) -> bool:
             status2, _, resp2 = _fetch_with_retry(
                 url, {"Range": "bytes=0-0", "Accept-Encoding": "identity"}
             )
-            resp2.read()
+            resp2.read(_DRAIN_LIMIT)
             resp2.close()
             return status2 in {200, 206}
         return False
@@ -413,7 +424,11 @@ def _resolve_hf_url(spec: str) -> str:
             f"Invalid Hugging Face shorthand {spec!r}; expected hf:org/repo or hf:org/repo@revision"
         )
     repo, revision = match[1], match[2] or "main"
-    encoded_rev = quote(revision, safe="")
+    if any(seg in {"", ".", ".."} for seg in repo.split("/")) or any(
+        seg in {"", ".", ".."} for seg in revision.split("/")
+    ):
+        raise ValueError(f"Invalid Hugging Face shorthand {spec!r}")
+    encoded_rev = quote(revision, safe="/")
     base = f"https://huggingface.co/{repo}/resolve/{encoded_rev}/"
     for filename in CANDIDATE_FILENAMES:
         candidate = urljoin(base, filename)
