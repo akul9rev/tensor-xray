@@ -1,0 +1,113 @@
+"""Security regression tests: ReDoS, bignum shape DoS, BiDi escaping, keep-alive drain."""
+
+from __future__ import annotations
+
+import json
+import struct
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from tensor_xray import AdapterConfig, inspect, load_adapter_config
+from tensor_xray.__main__ import _safe_text
+from tensor_xray.config import _is_safe_regex
+from tensor_xray.header import _DRAIN_LIMIT, _drain_and_close
+
+
+class Security(unittest.TestCase):
+    def test_redos_patterns_rejected_and_valid_peft_regex_allowed(self):
+        for bad in ["(a+)+$", "(a*)*$", "(.*a){20}", "a" * 300, r"x{101}"]:
+            with self.subTest(bad=bad):
+                self.assertFalse(_is_safe_regex(bad))
+        for good in [
+            r".*layers\.\d+\.self_attn\.q_proj",
+            r"decoder\.layers\.[0-9]+\.fc1",
+            r"(q_proj|v_proj)",
+            "q_proj",
+        ]:
+            with self.subTest(good=good):
+                self.assertTrue(_is_safe_regex(good))
+
+        # Direct AdapterConfig bypass also skips unsafe regexes without hanging CPU.
+        cfg = AdapterConfig(rank_pattern={"(a+)+$": 4})
+        t0 = time.perf_counter()
+        self.assertIsNone(cfg.expected_rank("a" * 40 + "!"))
+        self.assertLess(time.perf_counter() - t0, 0.2)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "adapter_config.json"
+            p.write_text(
+                json.dumps({"r": 8, "lora_alpha": 16, "rank_pattern": {"(a+)+$": 4}}),
+                encoding="utf8",
+            )
+            with self.assertRaisesRegex(ValueError, "unsafe regex"):
+                load_adapter_config(p)
+
+    def test_bignum_shape_product_rejected_fast(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "bomb.safetensors"
+            header = json.dumps(
+                {
+                    "huge": {
+                        "dtype": "F32",
+                        "shape": [2**62] * 128,
+                        "data_offsets": [0, 4],
+                    }
+                }
+            ).encode("utf8")
+            p.write_bytes(struct.pack("<Q", len(header)) + header + b"\x00\x00\x00\x00")
+            t0 = time.perf_counter()
+            with self.assertRaisesRegex(ValueError, "shape|range"):
+                inspect(p)
+            self.assertLess(time.perf_counter() - t0, 0.5)
+
+    def test_unicode_bidi_and_control_chars_escaped(self):
+        raw = "safe\x1b[31m\x7f\x9b\u202e\u2066\u200fend"
+        escaped = _safe_text(raw)
+        for ch in ("\x1b", "\x7f", "\x9b", "\u202e", "\u2066", "\u200f"):
+            self.assertNotIn(ch, escaped)
+        self.assertIn("\\x1b", escaped)
+        self.assertIn("\\u202e", escaped)
+        self.assertIn("\\u2066", escaped)
+
+    def test_truncated_drain_evicts_pooled_connection(self):
+        resp = Mock()
+        resp.read.return_value = b"x" * (_DRAIN_LIMIT + 1)
+        resp.will_close = False
+        resp._txray_pool_key = ("https", "example.org", 443)
+        with patch("tensor_xray.header._close_pooled") as close_mock:
+            _drain_and_close(resp)
+            resp.close.assert_called_once()
+            close_mock.assert_called_once_with(("https", "example.org", 443))
+
+        resp_small = Mock()
+        resp_small.read.return_value = b"ok"
+        resp_small.will_close = False
+        resp_small._txray_pool_key = ("https", "example.org", 443)
+        with patch("tensor_xray.header._close_pooled") as close_mock:
+            _drain_and_close(resp_small)
+            resp_small.close.assert_called_once()
+            close_mock.assert_not_called()
+
+    def test_auth_token_never_leaks_to_lookalike_or_http(self):
+        from tensor_xray.header import _auth_headers
+
+        with patch.dict("os.environ", {"HF_TOKEN": "dummy_test_token"}, clear=False):
+            self.assertNotIn(
+                "Authorization",
+                _auth_headers("https://huggingface.co.evil.example/model.safetensors"),
+            )
+            self.assertNotIn(
+                "Authorization",
+                _auth_headers(
+                    "http://huggingface.co/org/repo/resolve/main/m.safetensors"
+                ),
+            )
+            self.assertIn(
+                "Authorization",
+                _auth_headers(
+                    "https://huggingface.co/org/repo/resolve/main/m.safetensors"
+                ),
+            )

@@ -24,12 +24,15 @@ from . import (
 )
 from .header import Header
 
-_CTRL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+_CTRL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 
 
 def _safe_text(text: str) -> str:
-    """Escape ASCII/C1 control characters without wrapping normal strings in quotes."""
-    return _CTRL_RE.sub(lambda m: f"\\x{ord(m[0]):02x}", text)
+    """Escape ASCII/C1 and Unicode BiDi control characters without quoting normal text."""
+    return _CTRL_RE.sub(
+        lambda m: f"\\x{ord(m[0]):02x}" if ord(m[0]) <= 0xFF else f"\\u{ord(m[0]):04x}",
+        text,
+    )
 
 
 def _fmt_bytes(n: int) -> str:

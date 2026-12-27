@@ -23,6 +23,38 @@ from .header import (
     resolve_source,
 )
 
+_MAX_PATTERN_LEN = 256
+# Reject classic ReDoS constructs: quantified groups containing an inner quantifier
+# (e.g. "(a+)+", "(a*)*", "(a|aa)+", "(.+)+") or very large repetition counts.
+_NESTED_QUANTIFIER_RE = re.compile(
+    r"\([^)]*(?:[+*]|\{\d+,?\d*\})[^)]*\)(?:[+*?]|\{\d+,?\d*\})"
+)
+_LARGE_REPEAT_RE = re.compile(r"\{\s*(\d+)(?:\s*,\s*(\d*))?\s*\}")
+
+
+def _is_safe_regex(pattern: str) -> bool:
+    if len(pattern) > _MAX_PATTERN_LEN:
+        return False
+    if _NESTED_QUANTIFIER_RE.search(pattern):
+        return False
+    for match in _LARGE_REPEAT_RE.finditer(pattern):
+        lo = int(match[1])
+        hi = int(match[2]) if match[2] else lo
+        if lo > 100 or hi > 100:
+            return False
+    return True
+
+
+def _validate_pattern_key(field_name: str, pattern: str) -> None:
+    if len(pattern) > _MAX_PATTERN_LEN:
+        raise ValueError(
+            f"adapter_config.json {field_name} key exceeds {_MAX_PATTERN_LEN} characters"
+        )
+    if not _is_safe_regex(pattern):
+        raise ValueError(
+            f"adapter_config.json {field_name} contains an unsafe regex pattern: {pattern!r}"
+        )
+
 
 @dataclass(frozen=True)
 class AdapterConfig:
@@ -50,6 +82,8 @@ class AdapterConfig:
                 continue
             if clean.endswith("." + pattern) or module.endswith("." + pattern):
                 return value
+            if not _is_safe_regex(pattern):
+                continue
             try:
                 if re.fullmatch(pattern, clean) or re.fullmatch(
                     rf".*\.{pattern}", clean
@@ -170,6 +204,7 @@ def _parse_config_dict(data: Any) -> AdapterConfig:
                 raise ValueError(
                     f"adapter_config.json rank_pattern[{k!r}] must be a positive integer"
                 )
+            _validate_pattern_key("rank_pattern", str(k))
             rank_pattern[str(k)] = int(v)
     raw_alpha_pattern = data.get("alpha_pattern")
     alpha_pattern: dict[str, float] = {}
@@ -188,6 +223,7 @@ def _parse_config_dict(data: Any) -> AdapterConfig:
                 raise ValueError(
                     f"adapter_config.json alpha_pattern[{k!r}] must be a finite positive number"
                 )
+            _validate_pattern_key("alpha_pattern", str(k))
             alpha_pattern[str(k)] = float(v)
     return AdapterConfig(
         peft_type=_opt_str(data, "peft_type"),

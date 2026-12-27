@@ -248,6 +248,17 @@ def _connection_scope() -> Iterator[None]:
                 pass
 
 
+def _drain_and_close(resp: Any, *, key: tuple[str, str, int] | None = None) -> None:
+    """Drain up to _DRAIN_LIMIT bytes and evict pooled socket if truncated or closing."""
+    drained = resp.read(_DRAIN_LIMIT + 1)
+    will_close = bool(getattr(resp, "will_close", False))
+    resp.close()
+    if will_close or len(drained) > _DRAIN_LIMIT:
+        pool_key = key if key is not None else getattr(resp, "_txray_pool_key", None)
+        if pool_key is not None:
+            _close_pooled(pool_key)
+
+
 def _pooled_request(
     url: str,
     headers: dict[str, str],
@@ -302,13 +313,10 @@ def _pooled_request(
                     raise
         if resp.status in {301, 302, 303, 307, 308}:
             location = resp.getheader("Location")
-            drained = resp.read(_DRAIN_LIMIT + 1)
-            will_close = bool(getattr(resp, "will_close", False))
             if not location:
+                resp._txray_pool_key = key  # type: ignore[attr-defined]
                 return resp
-            resp.close()
-            if will_close or len(drained) > _DRAIN_LIMIT:
-                _close_pooled(key)
+            _drain_and_close(resp, key=key)
             next_url = urljoin(current, location)
             next_scheme = urlsplit(next_url).scheme.lower()
             if next_scheme not in {"http", "https"}:
@@ -319,6 +327,7 @@ def _pooled_request(
                 )
             current = next_url
             continue
+        resp._txray_pool_key = key  # type: ignore[attr-defined]
         return resp
     raise ValueError("Too many HTTP redirects")
 
@@ -362,8 +371,7 @@ def _fetch_with_retry(
                 continue
             raise
         if status in RETRY_STATUSES and attempt < MAX_RETRIES:
-            resp.read(_DRAIN_LIMIT)
-            resp.close()
+            _drain_and_close(resp)
             time.sleep(0.25 * (2**attempt))
             continue
         return status, resp_headers, resp
@@ -406,14 +414,12 @@ def _range(
 def _probe_url_status(url: str) -> int:
     try:
         status, _, resp = _fetch_with_retry(url, {}, method="HEAD")
-        resp.read(_DRAIN_LIMIT)
-        resp.close()
+        _drain_and_close(resp)
         if status == 405:
             status2, _, resp2 = _fetch_with_retry(
                 url, {"Range": "bytes=0-0", "Accept-Encoding": "identity"}
             )
-            resp2.read(_DRAIN_LIMIT)
-            resp2.close()
+            _drain_and_close(resp2)
             return int(status2)
         return int(status)
     except HTTPError as exc:
@@ -423,8 +429,7 @@ def _probe_url_status(url: str) -> int:
             status2, _, resp2 = _fetch_with_retry(
                 url, {"Range": "bytes=0-0", "Accept-Encoding": "identity"}
             )
-            resp2.read(_DRAIN_LIMIT)
-            resp2.close()
+            _drain_and_close(resp2)
             return int(status2)
         return int(status)
 
@@ -560,10 +565,21 @@ def _inspect_file(path: str) -> Header:
             or not all(map(_natural, offsets))
         ):
             raise ValueError(f"Unsupported or malformed tensor {name!r}")
-        tensor = Tensor(tuple(shape), dtype)
         start, end = offsets
-        if end - start != tensor.size:
+        payload_limit = total - n - 8
+        if end < start or end - start > payload_limit:
+            raise ValueError(f"Byte range out of bounds for {name!r}")
+        expected_bytes = WIDTH[dtype]
+        for dim in shape:
+            if dim == 0:
+                expected_bytes = 0
+                break
+            expected_bytes *= dim
+            if expected_bytes > payload_limit:
+                raise ValueError(f"Byte count disagrees with shape for {name!r}")
+        if end - start != expected_bytes:
             raise ValueError(f"Byte count disagrees with shape for {name!r}")
+        tensor = Tensor(tuple(shape), dtype)
         spans.append((start, end))
         tensors[name] = tensor
     cursor = 0

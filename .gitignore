@@ -6,6 +6,9 @@ build/
 .ruff_cache/
 *.safetensors
 .env
+.env.*
+*.pem
+*.key
 *.pt
 *.pth
 *.bin
