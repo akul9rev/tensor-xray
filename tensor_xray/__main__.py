@@ -7,6 +7,7 @@ import fnmatch
 import json
 import re
 import sys
+from collections.abc import Iterable
 from dataclasses import asdict
 from http.client import HTTPException
 from typing import Any, NoReturn
@@ -79,7 +80,7 @@ def _transfer_stats(*headers: Header) -> dict[str, int | float]:
 def _filter_tensors(
     tensors: dict[str, Any], pattern: str | None, limit: int | None
 ) -> tuple[dict[str, Any], int]:
-    items = tensors.items()
+    items: Iterable[tuple[str, Any]] = tensors.items()
     if pattern:
         has_glob = any(ch in pattern for ch in "*?[]")
         items = (
@@ -246,6 +247,15 @@ def _positive_int(raw: str) -> int:
     return value
 
 
+def _add_subparser(
+    commands: Any, name: str, json_mode: bool, **kwargs: Any
+) -> _TxrayParser:
+    sub = commands.add_parser(name, **kwargs)
+    assert isinstance(sub, _TxrayParser)
+    sub._json_mode = json_mode
+    return sub
+
+
 def _build_parser(json_mode: bool = False) -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument(
@@ -265,12 +275,13 @@ def _build_parser(json_mode: bool = False) -> argparse.ArgumentParser:
         dest="cmd", required=True, parser_class=_TxrayParser
     )
 
-    p_inspect = commands.add_parser(
+    p_inspect = _add_subparser(
+        commands,
         "inspect",
+        json_mode,
         parents=[common],
         help="Read Safetensors headers from a file, directory, index, URL, or hf:org/repo",
     )
-    p_inspect._json_mode = json_mode
     p_inspect.add_argument("file")
     p_inspect.add_argument("--summary", action="store_true", help="Show summary only")
     p_inspect.add_argument("--all", action="store_true", help="List every tensor")
@@ -282,22 +293,26 @@ def _build_parser(json_mode: bool = False) -> argparse.ArgumentParser:
         "--workers", type=_positive_int, default=4, help="Remote shard workers"
     )
 
-    p_diff = commands.add_parser(
-        "diff", parents=[common], help="Compare tensor names, shapes, and dtypes"
+    p_diff = _add_subparser(
+        commands,
+        "diff",
+        json_mode,
+        parents=[common],
+        help="Compare tensor names, shapes, and dtypes",
     )
-    p_diff._json_mode = json_mode
     p_diff.add_argument("before")
     p_diff.add_argument("after")
     p_diff.add_argument(
         "--workers", type=_positive_int, default=4, help="Remote shard workers"
     )
 
-    p_lora = commands.add_parser(
+    p_lora = _add_subparser(
+        commands,
         "lora",
+        json_mode,
         parents=[common],
         help="Check linear LoRA compatibility (auto-reads adapter_config.json if present)",
     )
-    p_lora._json_mode = json_mode
     p_lora.add_argument("base")
     p_lora.add_argument("adapter")
     p_lora.add_argument(
@@ -312,12 +327,13 @@ def _build_parser(json_mode: bool = False) -> argparse.ArgumentParser:
         "--workers", type=_positive_int, default=4, help="Remote shard workers"
     )
 
-    p_merge = commands.add_parser(
+    p_merge = _add_subparser(
+        commands,
         "merge",
+        json_mode,
         parents=[common],
         help="Verify merged values in local single-file or sharded checkpoints",
     )
-    p_merge._json_mode = json_mode
     p_merge.add_argument("base")
     p_merge.add_argument("adapter")
     p_merge.add_argument("merged")

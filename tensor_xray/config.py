@@ -46,6 +46,8 @@ class AdapterConfig:
         if module in table:
             return table[module]
         for pattern, value in table.items():
+            if not pattern:
+                continue
             if clean.endswith("." + pattern) or module.endswith("." + pattern):
                 return value
             try:
@@ -79,6 +81,8 @@ class AdapterConfig:
         return alpha / denom
 
     def matches_target(self, target: str, module: str) -> bool:
+        if not target:
+            return False
         clean = module.removeprefix("base_model.model.")
         if clean == target or clean.endswith("." + target):
             return True

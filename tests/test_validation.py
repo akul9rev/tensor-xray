@@ -359,6 +359,19 @@ class Numerical(unittest.TestCase):
         self.assertEqual(tied_issues[0].code, "untied")
         self.assertIn("share storage", tied_issues[0].detail)
 
+        # Disjoint slices sharing only an underlying storage buffer must NOT claim shared storage.
+        buf = torch.arange(6, dtype=torch.float32)
+        disjoint_m = torch.nn.Module()
+        disjoint_m.a = torch.nn.Parameter(buf[:3])
+        disjoint_m.b = torch.nn.Parameter(buf[3:])
+        disjoint_issues = verify_load(
+            disjoint_m,
+            {"a": buf[:3].clone(), "b": buf[3:].clone()},
+            tied=[("a", "b")],
+        )
+        self.assertEqual(disjoint_issues[0].code, "untied")
+        self.assertNotIn("share storage", disjoint_issues[0].detail)
+
     def test_rectangular_merge(self):
         for dtype in [torch.float16, torch.bfloat16, torch.float32, torch.float64]:
             with self.subTest(dtype=dtype):

@@ -351,7 +351,8 @@ def verify_load(
             if (
                 pa is not None
                 and pb is not None
-                and pa.untyped_storage().data_ptr() == pb.untyped_storage().data_ptr()
+                and pa.shape == pb.shape
+                and pa.data_ptr() == pb.data_ptr()
             ):
                 extra = " (tensors share storage but are distinct Parameter objects)"
             issues.append(
@@ -485,7 +486,8 @@ def verify_merge(
             raise ValueError(
                 "Supply a finite positive scale (alpha / rank), or place adapter_config.json beside the adapter"
             )
-        if config.lora_alpha is None or config.r is None:
+        has_pattern_scale = bool(config.rank_pattern and config.alpha_pattern)
+        if (config.lora_alpha is None or config.r is None) and not has_pattern_scale:
             raise ValueError(
                 "adapter_config.json lacks r/lora_alpha; supply an explicit scale"
             )

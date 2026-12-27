@@ -189,3 +189,12 @@ Append the dated record before each handoff. Include failed experiments and corr
 - Wrapped remote `load_adapter_config()` and `hf:` discovery in `_connection_scope()` to prevent leaked keep-alive SSL sockets.
 - Added `--limit >= 0` and `--workers >= 1` validation in `__main__.py`.
 - Added regression tests covering every fix.
+
+## 2026-12-27 / 20 / Second deep audit (MyPy blockers, URL whitespace, tied data_ptr, empty pattern guard, pattern-only scale)
+
+- Fixed three guaranteed MyPy errors before first GitHub Actions run (`__main__._filter_tensors` `Iterable` annotation, `_add_subparser` helper narrowing `_TxrayParser`, and `index.inspect_index` `tensors: dict[str, Tensor]`).
+- Rejected leading/trailing whitespace in `header.is_url()`.
+- Checked `pa.shape == pb.shape and pa.data_ptr() == pb.data_ptr()` for the `untied` shared-storage diagnostic note so disjoint slices of one buffer are not mislabeled.
+- Ignored empty string entries in `AdapterConfig._lookup_pattern()` and `matches_target()`.
+- Allowed `verify_merge(..., scale=None)` with pattern-only `adapter_config.json` (falling through to per-layer scale lookup).
+- Verified adversarial probe suite covering malformed JSON headers, BF16/FP16 `-1.0x`/`0.5x`/`0.8x`/`1.2x`/`2.0x` updates, overflow to `inf`, `rank=0`, 3D base, duplicate targets, Unicode keys, empty/bool/int/complex/meta tensors, and stale `AdamW`.

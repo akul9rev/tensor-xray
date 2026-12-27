@@ -12,6 +12,7 @@ from urllib.request import Request, urlopen
 from .header import (
     LIMIT,
     Header,
+    Tensor,
     _auth_headers,
     _content_encoding,
     _fetch_with_retry,
@@ -142,7 +143,7 @@ def inspect_index(source: str, remote: bool, *, max_workers: int = 4) -> Header:
     mapping, length = _read_index(source, remote)
     groups = _group(mapping)
     total = read = length
-    tensors = {}
+    tensors: dict[str, Tensor] = {}
     root = None if remote else Path(source).parent.resolve(strict=True)
     items = list(groups.items())
     # Keep local reads sequential and deterministic; parallelize remote shard headers.

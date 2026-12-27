@@ -521,6 +521,15 @@ class ConfigAndDiagnostics(unittest.TestCase):
             resolved,
             "https://huggingface.co/org/repo/resolve/refs/heads/main/model.safetensors.index.json",
         )
+        from tensor_xray.header import is_url
+
+        self.assertFalse(is_url("  https://example.org/model.safetensors"))
+        self.assertFalse(is_url("https://example.org/model.safetensors\n"))
+        cfg = AdapterConfig(
+            r=4, lora_alpha=8, rank_pattern={"": 16}, target_modules=("",)
+        )
+        self.assertEqual(cfg.expected_rank("q_proj"), 4)
+        self.assertFalse(cfg.matches_target("", "q_proj"))
 
     def test_connection_scope_reference_counted(self):
         from tensor_xray.header import _connection_scope

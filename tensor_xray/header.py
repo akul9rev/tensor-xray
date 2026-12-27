@@ -119,7 +119,10 @@ class Header:
 
 def is_url(path: str | Path) -> bool:
     """Return True if path uses an HTTP or HTTPS URL scheme (case-insensitive)."""
-    scheme = urlsplit(str(path)).scheme.lower()
+    text = str(path)
+    if not text or text != text.strip():
+        return False
+    scheme = urlsplit(text).scheme.lower()
     return scheme in {"http", "https"}
 
 
