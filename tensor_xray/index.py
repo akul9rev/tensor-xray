@@ -83,8 +83,8 @@ def _group(mapping: dict[str, str]) -> dict[str, set[str]]:
             not isinstance(filename, str)
             or not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*\.safetensors", filename)
             or PureWindowsPath(filename).stem.split(".")[0].upper()
-            in {"AUX", "CON", "NUL", "PRN"}
-            or re.match(r"(?i)(com|lpt)[1-9]\.", filename)
+            in {"AUX", "CON", "CONIN$", "CONOUT$", "NUL", "PRN"}
+            or re.match(r"(?i)(com|lpt)[0-9]\.", filename)
         ):
             raise ValueError(f"Unsafe or unsupported shard filename {filename!r}")
         groups[filename] = {name}

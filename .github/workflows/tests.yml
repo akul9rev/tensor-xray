@@ -20,6 +20,8 @@ jobs:
       - run: ruff format --check .
       - run: mypy tensor_xray
       - run: python -u -X faulthandler -m unittest discover -s tests -v
+        env:
+          TORCH_SHOW_CPP_STACKTRACE: "1"
       - run: python -m examples.demo
       - run: txray --version
       - run: txray --json inspect demo-files/base.safetensors --summary

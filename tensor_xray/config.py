@@ -25,9 +25,10 @@ from .header import (
 )
 
 _MAX_PATTERN_LEN = 256
+_MAX_MODULE_REGEX_LEN = 512
 _MAX_PATTERN_ENTRIES = 4096
 _MAX_TARGET_MODULES = 16384
-_MAX_REGEX_QUANTIFIERS = 4
+_MAX_REGEX_QUANTIFIERS = 3
 _LARGE_REPEAT_RE = re.compile(r"\{\s*(\d+)(?:\s*,\s*(\d*))?\s*\}")
 _UNSAFE_REGEX_FEATURE_RE = re.compile(r"\\[1-9]|\(\?(?:P=|[=!<#])")
 
@@ -57,6 +58,7 @@ def _is_safe_regex(pattern: str) -> bool:
     stack: list[dict[str, bool]] = []
     in_class = False
     quant_count = 0
+    unbounded_count = 0
     i = 0
     n = len(pattern)
     while i < n:
@@ -97,7 +99,9 @@ def _is_safe_regex(pattern: str) -> bool:
             is_lazy_mod = ch == "?" and i > 0 and pattern[i - 1] in {"+", "*", "}", "?"}
             if not is_non_capturing and not is_lazy_mod:
                 quant_count += 1
-                if quant_count > _MAX_REGEX_QUANTIFIERS:
+                if ch in {"+", "*"}:
+                    unbounded_count += 1
+                if quant_count > _MAX_REGEX_QUANTIFIERS or unbounded_count > 2:
                     return False
                 if stack:
                     stack[-1]["has_quant"] = True
@@ -105,7 +109,11 @@ def _is_safe_regex(pattern: str) -> bool:
             m = _LARGE_REPEAT_RE.match(pattern, i)
             if m is not None:
                 quant_count += 1
-                if quant_count > _MAX_REGEX_QUANTIFIERS:
+                lo = int(m[1])
+                hi = int(m[2]) if m[2] else lo
+                if m[2] != "" or m.group(0).endswith(",}") or hi - lo > 1:
+                    unbounded_count += 1
+                if quant_count > _MAX_REGEX_QUANTIFIERS or unbounded_count > 2:
                     return False
                 if stack:
                     stack[-1]["has_quant"] = True
@@ -151,7 +159,7 @@ class AdapterConfig:
                 continue
             if clean == pattern or clean.endswith("." + pattern):
                 return value
-            if not _is_safe_regex(pattern):
+            if not _is_safe_regex(pattern) or len(clean) > _MAX_MODULE_REGEX_LEN:
                 continue
             try:
                 regex = (

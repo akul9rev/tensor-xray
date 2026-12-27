@@ -11,6 +11,7 @@ All notable changes to Tensor X-Ray are documented in this file.
 - **P2 — PEFT `modules_to_save` and `bias` clarity:** Classified real PEFT `modules_to_save` keys (using `adapter_config.json`) and `bias != "none"` trained biases as explicit `modules_to_save`/`bias_unsupported` warnings rather than generic `unsupported`.
 - Included security hardening from commit `21e7fdc` (paren-depth ReDoS screening, `4,096`-entry pattern cap, URL CRLF rejection, unconditional `_abort_response()` keep-alive eviction, CI `-u -X faulthandler`, `upload-artifact`/`download-artifact` v7 SHAs, and absolute GitHub README links + ASCII diagram).
 - Added scrubbing reminder to `.github/ISSUE_TEMPLATE/bug_report.md`.
+- Hardened regex screening against ungrouped polynomial ReDoS, backreferences, lookarounds, and comments (`<= 3` total quantifiers, `<= 2` unbounded quantifiers, `<= 512`-char module regex limit, `<= 16,384` `target_modules`), restricted `HF_TOKEN` auth to default HTTPS port `443` without userinfo, rejected C0/C1 control characters in `is_url()` / `_auth_headers()`, blocked Windows `CONIN$`/`CONOUT$`/`COM0`/`LPT0` shard names, and added `NestedTensor` handling (`unsupported_layout` warning) in `verify_load()`.
 
 ## 0.1.0a4 (2026-12-27)
 
