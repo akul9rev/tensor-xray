@@ -198,3 +198,9 @@ Append the dated record before each handoff. Include failed experiments and corr
 - Ignored empty string entries in `AdapterConfig._lookup_pattern()` and `matches_target()`.
 - Allowed `verify_merge(..., scale=None)` with pattern-only `adapter_config.json` (falling through to per-layer scale lookup).
 - Verified adversarial probe suite covering malformed JSON headers, BF16/FP16 `-1.0x`/`0.5x`/`0.8x`/`1.2x`/`2.0x` updates, overflow to `inf`, `rank=0`, 3D base, duplicate targets, Unicode keys, empty/bool/int/complex/meta tensors, and stale `AdamW`.
+
+## 2026-12-27 / 21 / Fault-injection HTTP, concurrency, and 160-trial property fuzzing
+
+- Ran a live fault-injection `ThreadingHTTPServer` suite (`HEAD 405->GET`, `404`/`410`/`403`/`200`, relative redirects, redirect loops, `file://` redirect refusal, missing `Location`, 200 KB redirect body drain, `Connection: close` redirect, `503` retries on both file and index, chunked index, weak ETag, `Content-Range: bytes 0-7/*`, 8-byte file, dropped keep-alive socket, 12-thread concurrent stress with 0 errors).
+- Ran 160-trial randomized LoRA property fuzzing across `FP16`/`BF16`/`FP32`/`FP64`, rectangular shapes, `fan_in_fan_out`, native + FP32-accumulated merges (240 valid: 0 false positives, 5 rounding warnings; 632 broken skipped/reversed/doubled/half: 0 false negatives), plus single-element flips, transposed deltas, `0.75x`/`1.25x` scaling errors, and huge weight outliers.
+- Stripped surrounding whitespace from `HF_TOKEN` and rejected embedded CR/LF header-injection characters in `header._auth_headers()`.

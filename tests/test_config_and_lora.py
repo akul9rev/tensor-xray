@@ -361,6 +361,19 @@ class ConfigAndDiagnostics(unittest.TestCase):
             self.assertNotIn("Authorization", http_hf)
             self.assertNotIn("Authorization", https_other)
 
+        with (
+            patch.dict(os.environ, {"HF_TOKEN": "hf_bad\ntoken"}, clear=False),
+            self.assertRaisesRegex(ValueError, "newline"),
+        ):
+            _auth_headers("https://huggingface.co/org/repo/resolve/main/a")
+
+        with patch.dict(os.environ, {"HF_TOKEN": "  hf_dummy_token\n"}, clear=False):
+            https_hf = _auth_headers("https://huggingface.co/org/repo/resolve/main/a")
+            self.assertEqual(https_hf.get("Authorization"), "Bearer hf_dummy_token")
+
+        with patch.dict(os.environ, {"HF_TOKEN": "hf_dummy_token"}, clear=False):
+            https_hf = _auth_headers("https://huggingface.co/org/repo/resolve/main/a")
+
             # Simulate HTTPS HF -> HTTP downgrade redirect.
             redir = Mock()
             redir.status = 302

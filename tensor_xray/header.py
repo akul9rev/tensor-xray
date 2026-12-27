@@ -170,7 +170,10 @@ def _auth_headers(url: str) -> dict[str, str]:
     parts = urlsplit(url)
     scheme = parts.scheme.lower()
     host = (parts.hostname or "").lower()
-    token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
+    raw_token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
+    token = raw_token.strip() if raw_token else ""
+    if token and any(ch in token for ch in ("\r", "\n")):
+        raise ValueError("HF_TOKEN must not contain newline characters")
     # RFC 6750: bearer tokens must only ever be sent over HTTPS.
     if token and scheme == "https" and host in HF_HOSTS:
         headers["Authorization"] = f"Bearer {token}"
