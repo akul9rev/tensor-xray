@@ -2,7 +2,7 @@
 
 All notable changes to Tensor X-Ray are documented in this file.
 
-## 0.1.0a4 (unreleased)
+## 0.1.0a4 (2026-12-27)
 
 ### Added
 - `adapter_config.json` auto-discovery and loader (`load_adapter_config`, `discover_adapter_config`, `AdapterConfig`) supporting `use_rslora`, `rank_pattern`, `alpha_pattern`, `fan_in_fan_out`, `target_modules` (missing-target warnings), `modules_to_save`, and `use_dora` detection.

@@ -9,6 +9,8 @@
 
 Tensor X-Ray connects **zero-dependency Safetensors header inspection** with **config-aware LoRA preflight**, **dtype-aware sharded merge verification**, and **live PyTorch reload/optimizer auditing** — all behind one scriptable CLI (`txray`) and typed Python API.
 
+![Tensor X-Ray CLI demo showing remote Qwen2.5-7B-Instruct header inspection, LoRA preflight, and skipped vs. valid merge verification](https://raw.githubusercontent.com/akul9rev/tensor-xray/main/assets/demo.gif)
+
 ```mermaid
 flowchart LR
     A["Local file, directory, URL,\nor hf:org/repo@rev"] --> B["txray inspect\n(stdlib HTTP ranges + keep-alive)"]
