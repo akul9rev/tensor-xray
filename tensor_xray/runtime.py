@@ -88,11 +88,18 @@ def _compute_diff_metrics(
             )
     if base_weight is not None and abs_diff.numel():
         base_f = base_weight.detach().to(exp_f.dtype)
-        exp_delta_norm = float((exp_f - base_f).norm().item())
-        act_delta_norm = float((act_f - base_f).norm().item())
+        exp_delta = exp_f - base_f
+        act_delta = act_f - base_f
+        exp_delta_norm = float(exp_delta.norm().item())
+        act_delta_norm = float(act_delta.norm().item())
         if exp_delta_norm > 0:
-            ratio = act_delta_norm / exp_delta_norm
-            metrics["update_ratio"] = round(ratio, 4)
+            metrics["update_ratio"] = round(act_delta_norm / exp_delta_norm, 4)
+            if act_delta_norm > 0:
+                cosine = float(
+                    (exp_delta * act_delta).sum().item()
+                    / (exp_delta_norm * act_delta_norm)
+                )
+                metrics["update_cosine"] = round(max(-1.0, min(1.0, cosine)), 4)
     return metrics
 
 
@@ -100,7 +107,12 @@ def _format_metrics(metrics: dict[str, int | float | str]) -> str:
     parts = [f"{k}={v}" for k, v in metrics.items()]
     note = ""
     ratio = metrics.get("update_ratio")
-    if isinstance(ratio, (int, float)):
+    cosine = metrics.get("update_cosine")
+    if isinstance(cosine, (int, float)) and cosine < 0.0:
+        note = " (update direction reversed)"
+    elif isinstance(cosine, (int, float)) and cosine < 0.85:
+        note = " (update direction disagrees with adapter)"
+    elif isinstance(ratio, (int, float)):
         if ratio < 0.05:
             note = " (merge appears skipped)"
         elif abs(ratio - 1.0) > 0.15:
@@ -188,11 +200,12 @@ def _compare(
         return Finding("nonfinite", name, "Found NaN or infinity")
     if base_weight is not None:
         base_dev = base_weight.detach().to(actual.device)
-        if not torch.equal(expected, base_dev) and torch.equal(
-            actual.detach(), base_dev
-        ):
+        actual_det = actual.detach()
+        if torch.equal(actual_det, expected):
+            return None
+        if not torch.equal(expected, base_dev) and torch.equal(actual_det, base_dev):
             metrics = _compute_diff_metrics(
-                expected, actual.detach(), rtol, atol, base_weight=base_dev
+                expected, actual_det, rtol, atol, base_weight=base_dev
             )
             if (
                 allow_rounding_warning
@@ -216,6 +229,50 @@ def _compare(
                 f"Weight is identical to base despite representable update ({_format_metrics(metrics)})",
                 metrics=metrics,
             )
+        # Inspect the delta directly so small reversed/doubled/partial updates
+        # cannot hide inside tolerances scaled to the full base weight.
+        exp_f = expected.to(
+            torch.float64 if expected.dtype == torch.float64 else torch.float32
+        )
+        act_f = actual_det.to(exp_f.dtype)
+        base_f = base_dev.to(exp_f.dtype)
+        exp_delta = exp_f - base_f
+        act_delta = act_f - base_f
+        exp_norm = float(exp_delta.norm().item())
+        act_norm = float(act_delta.norm().item())
+        if exp_norm > 0:
+            ratio = act_norm / exp_norm
+            cosine = (
+                float((exp_delta * act_delta).sum().item() / (exp_norm * act_norm))
+                if act_norm > 0
+                else 0.0
+            )
+            if cosine < 0.85 or abs(ratio - 1.0) > 0.15:
+                metrics = _compute_diff_metrics(
+                    expected, actual_det, rtol, atol, base_weight=base_dev
+                )
+                if (
+                    allow_rounding_warning
+                    and raw_delta_factory is not None
+                    and _is_vanished_to_rounding(
+                        expected,
+                        base_dev,
+                        raw_delta_factory().to(actual.device),
+                    )
+                ):
+                    return Finding(
+                        "rounding",
+                        name,
+                        f"Small update differs within native {expected.dtype} rounding bound ({_format_metrics(metrics)})",
+                        severity="warning",
+                        metrics=metrics,
+                    )
+                return Finding(
+                    "values",
+                    name,
+                    f"Merged update disagrees with expected LoRA delta ({_format_metrics(metrics)})",
+                    metrics=metrics,
+                )
     equal = (
         torch.allclose(actual.detach(), expected, rtol=rtol, atol=atol)
         if (rtol or atol) and (expected.is_floating_point() or expected.is_complex())

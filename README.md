@@ -50,18 +50,7 @@ pip install "tensor-xray[cli,verify]"
 
 ## 30-Second Quickstart
 
-### 1. Try it completely offline
-
-```sh
-python -m examples.demo demo-files
-txray inspect demo-files/base.safetensors --summary
-txray lora demo-files/base.safetensors demo-files/adapter.safetensors
-txray merge demo-files/base.safetensors demo-files/adapter.safetensors demo-files/merged.safetensors --scale 1
-```
-
-Now swap `merged.safetensors` for `skipped.safetensors` — the headers are identical, yet `txray merge` exits `1` and flags `proj.weight` with `update_ratio=0.0 (merge appears skipped)`.
-
-### 2. Inspect a remote Hugging Face model without downloading weights
+### 1. Inspect a remote Hugging Face model without downloading weights (works right after `pip install`)
 
 ```sh
 # Accepts hf:org/repo, hf:org/repo@revision, direct URLs, local files, or directories
@@ -84,9 +73,22 @@ Est. memory: BF16/FP16 ~14.19 GiB | INT8 ~7.80 GiB | INT4 ~4.26 GiB | FP32
 AdamW train ~113.48 GiB
 ```
 
-For private or gated Hugging Face repos, set `HF_TOKEN` (sent **only** to `huggingface.co` / `hf.co` hosts; stripped on redirects).
+For private or gated Hugging Face repos, set `HF_TOKEN` (sent **only** over HTTPS to `huggingface.co` / `hf.co` hosts; stripped on redirects, and HTTPS→HTTP redirects are refused when authenticated).
 
 Remote sharded checkpoints fetch shard headers concurrently using thread-local HTTP keep-alive connections (`--workers 4` by default). On large models, `inspect` automatically prints a dtype breakdown, total parameter count, transfer savings percentage, and rough GiB memory estimates, capping the per-tensor table unless you pass `--all` or `--filter`.
+
+### 2. Try the offline demo (from a source checkout)
+
+The synthetic demo lives in the source repository (not inside the wheel). Clone the repo or unpack the sdist, install `.[cli,verify]`, and run:
+
+```sh
+python -m examples.demo demo-files
+txray inspect demo-files/base.safetensors --summary
+txray lora demo-files/base.safetensors demo-files/adapter.safetensors
+txray merge demo-files/base.safetensors demo-files/adapter.safetensors demo-files/merged.safetensors --scale 1
+```
+
+Now swap `merged.safetensors` for `skipped.safetensors` — the headers are identical, yet `txray merge` exits `1` and flags `proj.weight` with `update_ratio=0.0 (merge appears skipped)`.
 
 ### 3. Check LoRA compatibility (with `adapter_config.json`)
 
@@ -146,12 +148,12 @@ Catches:
 | --- | --- | --- |
 | `txray inspect TARGET` | Header, dtype breakdown, params, savings %, est. memory | `--summary`, `--all`, `--filter PAT`, `--limit N`, `--workers N` |
 | `txray diff BEFORE AFTER` | Structural diff (names, shapes, dtypes) + bytes avoided | `--workers N` |
-| `txray lora BASE ADAPTER` | Linear LoRA + `adapter_config.json` preflight | `--adapter-config PATH_OR_URL`, `--workers N` |
-| `txray merge BASE ADAPTER MERGED` | Local single-file or sharded numerical merge check | `--scale F`, `--rtol F`, `--atol F`, `--adapter-config PATH` |
+| `txray lora BASE ADAPTER` | Linear LoRA + `adapter_config.json` preflight | `--adapter-config PATH_OR_URL`, `--strict`, `--workers N` |
+| `txray merge BASE ADAPTER MERGED` | Local single-file or sharded numerical merge check | `--scale F`, `--rtol F`, `--atol F`, `--adapter-config PATH`, `--strict` |
 
 Global flags: `--json` (accepted before **or** after any subcommand) and `--version`.
 
-**Exit codes:** `0` = ok (or warnings only), `1` = errors or structural differences, `2` = invalid input or I/O error.
+**Exit codes:** `0` = ok (or warnings only, unless `--strict`), `1` = errors, structural differences, or warnings under `--strict`, `2` = invalid input or I/O error.
 
 ---
 

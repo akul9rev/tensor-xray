@@ -209,7 +209,15 @@ def load_adapter_config(source: str | Path) -> AdapterConfig:
     if is_url(text):
         status, headers, resp = _fetch_with_retry(text, {"Accept-Encoding": "identity"})
         try:
-            if status != 200 or _content_encoding(headers) != "identity":
+            if status != 200:
+                raise HTTPError(
+                    text,
+                    status,
+                    f"HTTP {status} fetching adapter_config.json",
+                    headers,
+                    None,
+                )
+            if _content_encoding(headers) != "identity":
                 raise ValueError(f"Expected uncompressed 200 response for {text!r}")
             raw = resp.read(LIMIT + 1)
         finally:

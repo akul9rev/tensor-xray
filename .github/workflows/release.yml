@@ -5,7 +5,41 @@ on:
 permissions:
   contents: read
 jobs:
+  cpu-and-packaging:
+    uses: ./.github/workflows/tests.yml
+  peft:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: python -m pip install ".[verify]" peft==0.15.2 transformers==4.51.3
+      - run: python -m unittest integration.test_peft -v
+        env:
+          HF_HUB_OFFLINE: "1"
+  verify-tag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Verify release tag matches package version
+        run: |
+          python -c "
+          import os, tomllib
+          from tensor_xray import __version__
+          tag = os.environ['GITHUB_REF_NAME'].removeprefix('v')
+          with open('pyproject.toml', 'rb') as f:
+              pkg = tomllib.load(f)['project']['version']
+          assert tag == pkg == __version__, f'Mismatch: tag={tag!r}, pyproject={pkg!r}, __version__={__version__!r}'
+          print(f'Tag verified: {tag}')
+          "
   build-and-publish:
+    needs: [cpu-and-packaging, peft, verify-tag]
     runs-on: ubuntu-latest
     environment: pypi
     permissions:

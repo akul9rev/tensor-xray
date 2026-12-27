@@ -186,14 +186,19 @@ def _plan(
                 )
             )
             continue
+        if any(len(t.shape) != 2 or min(t.shape) == 0 for t in (a, b, w)):
+            issues.append(
+                Finding(
+                    "shape",
+                    name,
+                    f"Expected 2D non-empty matrices (got W{w.shape}, A{a.shape}, B{b.shape})",
+                )
+            )
+            continue
         expected_w_shape = (
             (a.shape[1], b.shape[0]) if fan_in_fan_out else (b.shape[0], a.shape[1])
         )
-        if (
-            any(len(t.shape) != 2 or min(t.shape) == 0 for t in (a, b, w))
-            or a.shape[0] != b.shape[1]
-            or expected_w_shape != w.shape
-        ):
+        if a.shape[0] != b.shape[1] or expected_w_shape != w.shape:
             orient = " (fan_in_fan_out=true)" if fan_in_fan_out else ""
             issues.append(
                 Finding(

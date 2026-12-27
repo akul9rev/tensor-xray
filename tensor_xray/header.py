@@ -162,9 +162,12 @@ def _natural(x: Any) -> bool:
 
 def _auth_headers(url: str) -> dict[str, str]:
     headers = {"User-Agent": USER_AGENT}
-    host = (urlsplit(url).hostname or "").lower()
+    parts = urlsplit(url)
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower()
     token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
-    if token and host in HF_HOSTS:
+    # RFC 6750: bearer tokens must only ever be sent over HTTPS.
+    if token and scheme == "https" and host in HF_HOSTS:
         headers["Authorization"] = f"Bearer {token}"
     return headers
 
@@ -243,8 +246,11 @@ def _pooled_request(
         if parts.query:
             target = f"{target}?{parts.query}"
         req_headers = dict(headers)
-        if key[1] not in HF_HOSTS:
-            req_headers.pop("Authorization", None)
+        if scheme != "https" or key[1] not in HF_HOSTS:
+            req_headers = {
+                k: v for k, v in req_headers.items() if k.lower() != "authorization"
+            }
+        sent_auth = any(k.lower() == "authorization" for k in req_headers)
         pool = _get_pool()
         conn = pool.get(key)
         for attempt in range(2):
@@ -278,8 +284,13 @@ def _pooled_request(
             if not location:
                 return resp
             next_url = urljoin(current, location)
-            if urlsplit(next_url).scheme.lower() not in {"http", "https"}:
+            next_scheme = urlsplit(next_url).scheme.lower()
+            if next_scheme not in {"http", "https"}:
                 raise ValueError(f"Refusing redirect to {next_url!r}")
+            if sent_auth and next_scheme != "https":
+                raise ValueError(
+                    "Refusing insecure HTTPS-to-HTTP redirect for authenticated request"
+                )
             current = next_url
             continue
         return resp
@@ -371,7 +382,16 @@ def _url_exists(url: str) -> bool:
         status, _, resp = _fetch_with_retry(url, {}, method="HEAD")
         resp.read()
         resp.close()
-        return status == 200
+        if status == 200:
+            return True
+        if status == 405:
+            status2, _, resp2 = _fetch_with_retry(
+                url, {"Range": "bytes=0-0", "Accept-Encoding": "identity"}
+            )
+            resp2.read()
+            resp2.close()
+            return status2 in {200, 206}
+        return False
     except HTTPError as exc:
         status = exc.code
         exc.close()
@@ -379,6 +399,7 @@ def _url_exists(url: str) -> bool:
             status2, _, resp2 = _fetch_with_retry(
                 url, {"Range": "bytes=0-0", "Accept-Encoding": "identity"}
             )
+            resp2.read()
             resp2.close()
             return status2 in {200, 206}
         return False

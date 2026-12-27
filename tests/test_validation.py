@@ -256,6 +256,63 @@ class Numerical(unittest.TestCase):
                 self.assertEqual(len(strict_issues), 1)
                 self.assertEqual(strict_issues[0].severity, "error")
 
+    def test_small_reversed_doubled_half_updates_caught(self):
+        for dtype in [torch.float16, torch.bfloat16, torch.float32]:
+            with self.subTest(dtype=dtype):
+                # Choose an update small enough to sit inside full-weight rtol on BF16/FP16
+                # yet clearly representable (reversed/doubled/half must all fail!).
+                eps = torch.finfo(dtype).eps
+                delta_mag = (
+                    0.005
+                    if dtype == torch.bfloat16
+                    else (0.002 if dtype == torch.float16 else 1e-4)
+                )
+                if dtype in {torch.bfloat16, torch.float16}:
+                    delta_mag = max(delta_mag, 2.0 * eps)
+                w = torch.ones(4, 4, dtype=dtype)
+                a = torch.zeros(1, 4, dtype=dtype)
+                b = torch.zeros(4, 1, dtype=dtype)
+                a[0, 0] = 1.0
+                b[0, 0] = delta_mag
+                delta = b.float() @ a.float()
+                correct = (w.float() + delta).to(dtype)
+                reversed_m = (w.float() - delta).to(dtype)
+                doubled_m = (w.float() + 2.0 * delta).to(dtype)
+                half_m = (w.float() + 0.5 * delta).to(dtype)
+
+                self.assertEqual(
+                    _verify_values(
+                        {"w": w},
+                        {"w": ("a", "b")},
+                        {"w": w}.get,
+                        {"a": a, "b": b}.get,
+                        {"w": correct}.get,
+                        1.0,
+                        None,
+                        None,
+                    ),
+                    [],
+                )
+                for label, bad_out in [
+                    ("reversed", reversed_m),
+                    ("doubled", doubled_m),
+                    ("half", half_m),
+                ]:
+                    with self.subTest(case=label):
+                        issues = _verify_values(
+                            {"w": w},
+                            {"w": ("a", "b")},
+                            {"w": w}.get,
+                            {"a": a, "b": b}.get,
+                            {"w": bad_out}.get,
+                            1.0,
+                            None,
+                            None,
+                        )
+                        self.assertEqual(len(issues), 1)
+                        self.assertEqual(issues[0].code, "values")
+                        self.assertEqual(issues[0].severity, "error")
+
     def test_optimizer_orphan_and_duplicate_and_storage_alias(self):
         m = torch.nn.Linear(2, 2, bias=False)
         ghost = torch.nn.Parameter(torch.zeros(2, 2))

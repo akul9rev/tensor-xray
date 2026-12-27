@@ -346,3 +346,152 @@ class ConfigAndDiagnostics(unittest.TestCase):
                 with self.subTest(bad=bad), self.assertRaises(ValueError):
                     cfg.write_text(json.dumps(bad), encoding="utf8")
                     load_adapter_config(cfg)
+
+    def test_auth_headers_require_https_and_block_downgrade(self):
+        import os
+        from unittest.mock import Mock
+
+        from tensor_xray.header import _auth_headers, _pooled_request
+
+        with patch.dict(os.environ, {"HF_TOKEN": "hf_dummy_token"}, clear=False):
+            https_hf = _auth_headers("https://huggingface.co/org/repo/resolve/main/a")
+            http_hf = _auth_headers("http://huggingface.co/org/repo/resolve/main/a")
+            https_other = _auth_headers("https://example.org/model.safetensors")
+            self.assertEqual(https_hf.get("Authorization"), "Bearer hf_dummy_token")
+            self.assertNotIn("Authorization", http_hf)
+            self.assertNotIn("Authorization", https_other)
+
+            # Simulate HTTPS HF -> HTTP downgrade redirect.
+            redir = Mock()
+            redir.status = 302
+            redir.getheader.return_value = "http://cdn.example.org/model.safetensors"
+            redir.read.return_value = b""
+            fake_conn = Mock()
+            fake_conn.getresponse.return_value = redir
+            with (
+                patch(
+                    "tensor_xray.header.http.client.HTTPSConnection",
+                    return_value=fake_conn,
+                ),
+                self.assertRaisesRegex(ValueError, "HTTPS-to-HTTP"),
+            ):
+                _pooled_request(
+                    "https://huggingface.co/org/repo/resolve/main/model.safetensors",
+                    https_hf,
+                )
+
+    def test_malformed_adapter_dimensions_return_shape_finding(self):
+        base = _hdr(**{"proj.weight": ((4, 3), "F32")})
+        for a_shape, b_shape in [
+            ((3,), (4, 1)),
+            ((), (4, 1)),
+            ((1, 3), ()),
+            ((1, 3), (4,)),
+        ]:
+            with self.subTest(a_shape=a_shape, b_shape=b_shape):
+                adapter = _hdr(
+                    **{
+                        "proj.lora_A.weight": (a_shape, "F32"),
+                        "proj.lora_B.weight": (b_shape, "F32"),
+                    }
+                )
+                issues = check_lora(base, adapter)
+                self.assertEqual(len(issues), 1)
+                self.assertEqual(issues[0].code, "shape")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            b_file = root / "base.safetensors"
+            a_file = root / "bad_adapter.safetensors"
+            b_file.write_bytes(_pack_tensors({"proj.weight": ("F32", [4, 3])}))
+            a_file.write_bytes(
+                _pack_tensors(
+                    {
+                        "proj.lora_A.weight": ("F32", [3]),
+                        "proj.lora_B.weight": ("F32", [4, 1]),
+                    }
+                )
+            )
+            with redirect_stdout(io.StringIO()) as out:
+                code = main(["--json", "lora", str(b_file), str(a_file)])
+            self.assertEqual(code, 1)
+            self.assertEqual(json.loads(out.getvalue())["findings"][0]["code"], "shape")
+
+    def test_returned_http_statuses_404_410_403_405(self):
+        from urllib.error import HTTPError
+
+        from tensor_xray.header import _url_exists
+
+        def make_resp(status: int, body: bytes = b"") -> io.BytesIO:
+            resp = io.BytesIO(body)
+            resp.status = status
+            resp.headers = {}
+            return resp
+
+        for code in (404, 410):
+            with (
+                self.subTest(status=code),
+                patch(
+                    "tensor_xray.config._fetch_with_retry",
+                    return_value=(code, {}, make_resp(code)),
+                ),
+            ):
+                self.assertIsNone(
+                    discover_adapter_config("https://example.org/adapter.safetensors")
+                )
+
+        with (
+            patch(
+                "tensor_xray.config._fetch_with_retry",
+                return_value=(403, {}, make_resp(403)),
+            ),
+            self.assertRaises(HTTPError) as ctx,
+        ):
+            discover_adapter_config("https://example.org/adapter.safetensors")
+        self.assertEqual(ctx.exception.code, 403)
+
+        # Returned 405 on HEAD must fall back to Range GET.
+        with patch(
+            "tensor_xray.header._fetch_with_retry",
+            side_effect=[
+                (405, {}, make_resp(405)),
+                (206, {}, make_resp(206, b"x")),
+            ],
+        ) as mock_fetch:
+            self.assertTrue(_url_exists("https://example.org/model.safetensors"))
+            self.assertEqual(mock_fetch.call_count, 2)
+
+    def test_cli_filters_and_summary_and_strict_mode(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            file = root / "m.safetensors"
+            file.write_bytes(
+                _pack_tensors({"a.weight": ("F32", [4, 4]), "b.weight": ("F16", [4])})
+            )
+            with redirect_stdout(io.StringIO()) as out:
+                code = main(["--json", "inspect", str(file), "--limit", "1"])
+            self.assertEqual(code, 0)
+            payload = json.loads(out.getvalue())
+            self.assertEqual(len(payload["tensors"]), 1)
+            self.assertEqual(payload["matched_tensors"], 2)
+
+            with redirect_stdout(io.StringIO()) as out:
+                code = main(["--json", "inspect", str(file), "--summary"])
+            self.assertEqual(code, 0)
+            self.assertNotIn("tensors", json.loads(out.getvalue()))
+
+            adapter = root / "a.safetensors"
+            adapter.write_bytes(
+                _pack_tensors(
+                    {
+                        "a.lora_A.weight": ("F16", [2, 4]),
+                        "a.lora_B.weight": ("F16", [4, 2]),
+                    }
+                )
+            )
+            # Warning exits 0 normally, 1 under --strict.
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(main(["--json", "lora", str(file), str(adapter)]), 0)
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(
+                    main(["--json", "lora", str(file), str(adapter), "--strict"]), 1
+                )

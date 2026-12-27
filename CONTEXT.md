@@ -168,3 +168,14 @@ Append the dated record before each handoff. Include failed experiments and corr
 - Distinguished genuine skipped merges from borderline sub-/single-ULP native BF16/FP16 rounding loss (`_is_vanished_to_rounding`): when `actual == base` and `expected != base` under auto tolerances, updates within `~1 ULP` emit a `rounding` warning (`severity="warning"`) instead of a hard `values` error. Larger skipped updates (e.g., `2 * eps` on `1.0`, or `5e-4` on `0.0`) and explicit strict tolerances (`rtol=0, atol=0`) still hard-fail.
 - Added strict type validation for all `adapter_config.json` fields (`_opt_bool`, `_opt_str`, `_opt_pos_int`, `_opt_pos_float`, `target_modules`, `modules_to_save`, `rank_pattern`, `alpha_pattern`), rejecting values like `"use_rslora": "false"`. Unknown extra keys remain ignored for forward compatibility.
 - Added regression tests covering both edge cases.
+
+## 2026-12-27 / 18 / Final pre-release audit fixes (delta check, HTTPS auth, 2D guard, HTTP statuses, CLI filters, release gates)
+
+- Checked LoRA update direction (`update_cosine`) and magnitude (`update_ratio`) directly against `expected - base` in `runtime._compare`, catching reversed, doubled, and half-applied small BF16/FP16 updates even when they sit within full-weight `rtol`. Added `--strict` on `lora` and `merge` to exit 1 on warnings.
+- Restricted `HF_TOKEN` `Authorization` headers strictly to HTTPS `huggingface.co`/`hf.co` URLs and refused authenticated HTTPS-to-HTTP redirects in `header.py`.
+- Checked 2D non-empty matrix dimensionality before indexing `a.shape`/`b.shape` in `checks._plan`, preventing `IndexError` crashes on 0D/1D LoRA tensors.
+- Raised `HTTPError` for returned non-200 responses in `config.load_adapter_config` (fixing pooled `404`/`410`/`403` handling) and handled returned `405` HEAD responses in `header._url_exists`.
+- Applied `--summary`, `--filter`, and `--limit` before renderer dispatch in `__main__.py`.
+- Reordered `README.md` quickstart so wheel installs start with `txray inspect hf:...` and clearly labeled `python -m examples.demo` as source-checkout only.
+- Gated `.github/workflows/release.yml` PyPI publishing on `cpu-and-packaging`, `peft`, and `verify-tag`.
+- Added regression tests covering all findings.

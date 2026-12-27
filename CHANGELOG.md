@@ -29,6 +29,13 @@ All notable changes to Tensor X-Ray are documented in this file.
 - Fixed invalid CLI flags / `argparse` errors emitting plain text instead of JSON when `--json` is specified.
 - Distinguished borderline ~1 ULP native BF16/FP16 rounding loss (`rounding` warning) from genuine skipped merges (`values` error).
 - Added strict type validation for `adapter_config.json` fields (e.g., rejecting `"use_rslora": "false"`).
+- Added delta direction (`update_cosine`) and magnitude (`update_ratio`) checks inside `verify_merge` to catch reversed, doubled, and partially applied small BF16/FP16 updates, plus `--strict` CLI flag to fail on warnings.
+- Restricted `HF_TOKEN` authentication strictly to HTTPS Hugging Face URLs and refused authenticated HTTPS-to-HTTP redirects.
+- Validated 2D matrix dimensionality before indexing shapes in `checks._plan` (fixes `IndexError` on 0D/1D LoRA tensors).
+- Fixed returned non-200 HTTP status handling (`404`/`410`/`403` in `load_adapter_config` and `405` HEAD-to-GET fallback in `_url_exists`).
+- Applied `--summary`, `--filter`, and `--limit` consistently before rendering JSON/fallback/Rich output.
+- Separated wheel vs. source-checkout quickstarts in `README.md`.
+- Enforced CI, PEFT integration, and tag-version checks as required gates in `release.yml` before PyPI publishing.
 
 ## 0.1.0a3
 - Added tolerance/scale validation, interrupted-response CLI handling, `benchmark.py`, `MANIFEST.in`, and `release_check.py`.

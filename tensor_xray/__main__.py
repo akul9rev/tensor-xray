@@ -103,6 +103,16 @@ def render(
     pattern: str | None = None,
     limit: int | None = None,
 ) -> None:
+    if "tensors" in report and (
+        summary_only or pattern is not None or limit is not None
+    ):
+        report = dict(report)
+        if summary_only:
+            report.pop("tensors", None)
+        else:
+            filtered, total_matched = _filter_tensors(report["tensors"], pattern, limit)
+            report["tensors"] = filtered
+            report["matched_tensors"] = total_matched
     if machine:
         print(json.dumps(report, ensure_ascii=True))
         return
@@ -110,8 +120,7 @@ def render(
         from rich.console import Console
         from rich.table import Table
     except ImportError:
-        out = {k: v for k, v in report.items() if not (summary_only and k == "tensors")}
-        print(json.dumps(out, indent=2))
+        print(json.dumps(report, indent=2))
         return
     console = Console(markup=False, highlight=False)
     state = report["status"]
@@ -126,15 +135,16 @@ def render(
     if "error" in report:
         console.print(_safe_text(str(report["error"])))
         return
-    if "tensors" in report:
+    if "summary" in report and ("tensors" in report or summary_only):
         summary = report.get("summary", {})
         shard_label = (
             f" across {report['shard_count']} shards"
             if report.get("shard_count", 1) > 1
             else ""
         )
+        tensor_total = summary.get("tensor_count", len(report.get("tensors", {})))
         console.print(
-            f"{len(report['tensors'])} tensors{shard_label} | "
+            f"{tensor_total} tensors{shard_label} | "
             f"{_fmt_params(summary.get('total_params', 0))} params | "
             f"{report['bytes_read']:,} of {report['file_bytes']:,} bytes read "
             f"({summary.get('savings_pct', 0.0):.2f}% avoided)"
@@ -160,7 +170,8 @@ def render(
             )
         if summary_only:
             return
-        matched, total_matched = _filter_tensors(report["tensors"], pattern, limit)
+        matched = report["tensors"]
+        total_matched = report.get("matched_tensors", len(matched))
         auto_capped = False
         if not show_all and pattern is None and limit is None and len(matched) > 50:
             matched = dict(list(matched.items())[:20])
@@ -276,6 +287,9 @@ def _build_parser(json_mode: bool = False) -> argparse.ArgumentParser:
         dest="adapter_config",
         help="Explicit path or URL to adapter_config.json",
     )
+    p_lora.add_argument(
+        "--strict", action="store_true", help="Exit 1 on warnings as well as errors"
+    )
     p_lora.add_argument("--workers", type=int, default=4, help="Remote shard workers")
 
     p_merge = commands.add_parser(
@@ -298,6 +312,9 @@ def _build_parser(json_mode: bool = False) -> argparse.ArgumentParser:
         "--adapter-config",
         dest="adapter_config",
         help="Explicit path to adapter_config.json",
+    )
+    p_merge.add_argument(
+        "--strict", action="store_true", help="Exit 1 on warnings as well as errors"
     )
     return parser
 
@@ -387,7 +404,11 @@ def main(argv: list[str] | None = None) -> int:
         render({"status": "error", "error": str(exc)}, machine)
         return 2
     render(report, machine)
-    return 1 if status in {"issues", "differences"} else 0
+    if status in {"issues", "differences"}:
+        return 1
+    if status == "warnings" and bool(getattr(args, "strict", False)):
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
