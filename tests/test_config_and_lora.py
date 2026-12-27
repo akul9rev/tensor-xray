@@ -347,6 +347,87 @@ class ConfigAndDiagnostics(unittest.TestCase):
                     cfg.write_text(json.dumps(bad), encoding="utf8")
                     load_adapter_config(cfg)
 
+    def test_overlapping_pattern_precedence_and_bias_and_modules_to_save(self):
+        # First matching pattern in insertion order wins (matches PEFT 0.15.2 get_pattern_key).
+        cfg_first = AdapterConfig(
+            r=2,
+            lora_alpha=2,
+            alpha_pattern={"proj": 4, "zblock.proj": 8},
+            rank_pattern={"proj": 4, "zblock.proj": 8},
+        )
+        self.assertEqual(cfg_first.scale_for("base_model.model.zblock.proj"), 1.0)
+        self.assertEqual(cfg_first.expected_rank("base_model.model.zblock.proj"), 4)
+
+        cfg_exact_first = AdapterConfig(
+            r=2,
+            lora_alpha=2,
+            alpha_pattern={"zblock.proj": 8, "proj": 4},
+            rank_pattern={"zblock.proj": 8, "proj": 4},
+        )
+        self.assertEqual(cfg_exact_first.scale_for("base_model.model.zblock.proj"), 1.0)
+        self.assertEqual(
+            cfg_exact_first.expected_rank("base_model.model.zblock.proj"), 8
+        )
+
+        # Verify distinct scales with fixed rank & rsLoRA
+        cfg_alpha_sub = AdapterConfig(
+            r=2, lora_alpha=2, alpha_pattern={"proj": 4, "zblock.proj": 8}
+        )
+        cfg_alpha_exact = AdapterConfig(
+            r=2, lora_alpha=2, alpha_pattern={"zblock.proj": 8, "proj": 4}
+        )
+        self.assertAlmostEqual(
+            cfg_alpha_sub.scale_for("base_model.model.zblock.proj"), 2.0
+        )
+        self.assertAlmostEqual(
+            cfg_alpha_exact.scale_for("base_model.model.zblock.proj"), 4.0
+        )
+        cfg_rslora = AdapterConfig(
+            r=2,
+            lora_alpha=2,
+            use_rslora=True,
+            alpha_pattern={"proj": 4, "zblock.proj": 8},
+        )
+        self.assertAlmostEqual(
+            cfg_rslora.scale_for("base_model.model.zblock.proj"), 4.0 / (2.0**0.5)
+        )
+
+        # Real PEFT-style modules_to_save (no literal 'modules_to_save' in key) and bias='all'
+        base = Header(
+            {
+                "proj.weight": Tensor((4, 4), "F32"),
+                "head.weight": Tensor((2, 4), "F32"),
+            },
+            100,
+            50,
+        )
+        adapter = Header(
+            {
+                "base_model.model.proj.lora_A.weight": Tensor((2, 4), "F32"),
+                "base_model.model.proj.lora_B.weight": Tensor((4, 2), "F32"),
+                "base_model.model.head.weight": Tensor((2, 4), "F32"),
+                "base_model.model.head.bias": Tensor((2,), "F32"),
+                "base_model.model.proj.base_layer.bias": Tensor((4,), "F32"),
+            },
+            100,
+            50,
+        )
+        cfg_extra = AdapterConfig(
+            r=2, lora_alpha=4, modules_to_save=("head",), bias="all"
+        )
+        findings = check_lora(base, adapter, config=cfg_extra)
+        by_tensor = {f.tensor: (f.code, f.severity) for f in findings}
+        self.assertEqual(
+            by_tensor["base_model.model.head.weight"], ("modules_to_save", "warning")
+        )
+        self.assertEqual(
+            by_tensor["base_model.model.head.bias"], ("modules_to_save", "warning")
+        )
+        self.assertEqual(
+            by_tensor["base_model.model.proj.base_layer.bias"],
+            ("bias_unsupported", "warning"),
+        )
+
     def test_auth_headers_require_https_and_block_downgrade(self):
         import os
         from unittest.mock import Mock

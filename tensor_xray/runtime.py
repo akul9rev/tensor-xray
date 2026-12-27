@@ -93,6 +93,22 @@ def _compute_diff_metrics(
         metrics["mismatched_pct"] = round(100.0 * mismatch / max(total, 1), 4)
         return metrics
 
+    if expected.is_complex() or actual.is_complex():
+        exp_c = expected.to(torch.complex128)
+        act_c = actual.to(torch.complex128)
+        abs_diff = (act_c - exp_c).abs()
+        max_abs = float(abs_diff.max().item()) if abs_diff.numel() else 0.0
+        denom = exp_c.abs().clamp_min(1e-12)
+        max_rel = float((abs_diff / denom).max().item()) if abs_diff.numel() else 0.0
+        tol = atol + rtol * exp_c.abs()
+        mismatched = int((abs_diff > tol).sum().item()) if abs_diff.numel() else 0
+        metrics["max_abs_diff"] = _safe_sigfig(max_abs)
+        metrics["max_rel_diff"] = _safe_sigfig(max_rel)
+        metrics["mismatched_pct"] = round(
+            100.0 * mismatched / max(abs_diff.numel(), 1), 4
+        )
+        return metrics
+
     exp_f = expected.to(torch.float64)
     act_f = actual.to(torch.float64)
     abs_diff = (act_f - exp_f).abs()
@@ -282,11 +298,50 @@ def _compare(
 ) -> Finding | None:
     import torch
 
+    if not isinstance(expected, torch.Tensor) or not isinstance(actual, torch.Tensor):
+        if type(expected) is not type(actual):
+            return Finding(
+                "layout",
+                name,
+                f"State entry type differs from checkpoint (expected {type(expected).__name__}, got {type(actual).__name__})",
+            )
+        return Finding(
+            "unsupported_state",
+            name,
+            f"Non-tensor state entry ({type(actual).__name__}) is not supported for numerical verification",
+            severity="warning",
+        )
     if expected.shape != actual.shape or expected.dtype != actual.dtype:
         return Finding(
             "layout",
             name,
             f"Shape or dtype differs from checkpoint (expected {tuple(expected.shape)} {expected.dtype}, got {tuple(actual.shape)} {actual.dtype})",
+        )
+    if expected.layout != actual.layout:
+        return Finding(
+            "layout",
+            name,
+            f"Tensor layout differs from checkpoint (expected {expected.layout}, got {actual.layout})",
+        )
+    if actual.layout != torch.strided:
+        return Finding(
+            "unsupported_layout",
+            name,
+            f"Tensor layout {actual.layout} is not supported for numerical verification (only dense strided tensors are supported)",
+            severity="warning",
+        )
+    if expected.is_quantized != actual.is_quantized:
+        return Finding(
+            "layout",
+            name,
+            "Quantized state differs from checkpoint",
+        )
+    if actual.is_quantized:
+        return Finding(
+            "unsupported_quantized",
+            name,
+            f"Quantized tensor dtype {actual.dtype} is not supported for numerical verification",
+            severity="warning",
         )
     if actual.is_meta or expected.is_meta:
         return Finding("meta", name, "Tensor has no materialized values")

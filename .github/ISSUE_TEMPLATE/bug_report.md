@@ -13,7 +13,7 @@ body:
     id: repro
     attributes:
       label: Minimal reproduction
-      description: Command or short Python snippet using synthetic or public pinned checkpoint
+      description: Command or short Python snippet using synthetic or public pinned checkpoint. Do NOT include authentication tokens, signed URLs, private model IDs, personal filesystem paths, or proprietary weights.
     validations:
       required: true
   - type: textarea

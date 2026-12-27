@@ -99,6 +99,17 @@ def _plan(
         if match:
             pairs.setdefault(match[1], {})[match[2]] = name
             continue
+        clean_name = name.removeprefix("base_model.model.")
+        is_saved_module = "modules_to_save" in name or (
+            config is not None
+            and any(
+                clean_name in {f"{m}.weight", f"{m}.bias"}
+                or clean_name.startswith(f"{m}.")
+                or clean_name.endswith((f".{m}.weight", f".{m}.bias"))
+                for m in config.modules_to_save
+                if m
+            )
+        )
         if name.endswith(".lora_magnitude_vector"):
             issues.append(
                 Finding(
@@ -107,12 +118,21 @@ def _plan(
                     "DoRA magnitude vector detected; standard linear LoRA merge math does not apply",
                 )
             )
-        elif "modules_to_save" in name:
+        elif is_saved_module:
             issues.append(
                 Finding(
                     "modules_to_save",
                     name,
-                    "Non-LoRA saved module detected; verify_merge checks linear LoRA pairs only",
+                    "Non-LoRA saved module detected (modules_to_save); verify_merge checks linear LoRA A/B pairs only",
+                    severity="warning",
+                )
+            )
+        elif config is not None and config.bias != "none" and name.endswith(".bias"):
+            issues.append(
+                Finding(
+                    "bias_unsupported",
+                    name,
+                    f"Trained bias tensor detected (adapter_config.json bias={config.bias!r}); Tensor X-Ray verifies linear LoRA A/B weights only",
                     severity="warning",
                 )
             )

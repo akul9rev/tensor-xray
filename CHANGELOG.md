@@ -2,6 +2,16 @@
 
 All notable changes to Tensor X-Ray are documented in this file.
 
+## 0.1.0a5 (release candidate)
+
+### Fixed
+- **P0 — PEFT pattern precedence:** Updated `AdapterConfig._lookup_pattern()` to match PEFT 0.15.2 `get_pattern_key()` first-match insertion order instead of prioritizing exact matches over earlier patterns (fixes overlapping `alpha_pattern`/`rank_pattern` approving doubled merges and rejecting valid merges).
+- **P1 — `verify_load()` crashes on non-tensor extra state, sparse tensors, and quantized tensors:** Added explicit `unsupported_state`, `unsupported_layout`, and `unsupported_quantized` warnings (and `layout` errors on type/layout/quantization mismatches) instead of `AttributeError`/`NotImplementedError`.
+- **P2 — Complex tensor diagnostics:** Preserved imaginary components in `runtime._compute_diff_metrics()` using `complex128` magnitude math (fixes `max_abs_diff=0`/`mismatched_pct=0` and PyTorch `ComplexWarning`).
+- **P2 — PEFT `modules_to_save` and `bias` clarity:** Classified real PEFT `modules_to_save` keys (using `adapter_config.json`) and `bias != "none"` trained biases as explicit `modules_to_save`/`bias_unsupported` warnings rather than generic `unsupported`.
+- Included security hardening from commit `21e7fdc` (paren-depth ReDoS screening, `4,096`-entry pattern cap, URL CRLF rejection, unconditional `_abort_response()` keep-alive eviction, CI `-u -X faulthandler`, `upload-artifact`/`download-artifact` v7 SHAs, and absolute GitHub README links + ASCII diagram).
+- Added scrubbing reminder to `.github/ISSUE_TEMPLATE/bug_report.md`.
+
 ## 0.1.0a4 (2026-12-27)
 
 ### Added

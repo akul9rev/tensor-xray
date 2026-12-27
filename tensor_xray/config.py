@@ -126,27 +126,29 @@ class AdapterConfig:
     alpha_pattern: dict[str, float] = field(default_factory=dict)
 
     def _lookup_pattern(self, table: dict[str, Any], module: str) -> Any:
+        """Match PEFT get_pattern_key semantics: first matching key in insertion order wins."""
         clean = module.removeprefix("base_model.model.")
-        if clean in table:
-            return table[clean]
-        if module in table:
-            return table[module]
         for pattern, value in table.items():
             if not pattern:
                 continue
-            if clean.endswith("." + pattern) or module.endswith("." + pattern):
+            if clean == pattern or clean.endswith("." + pattern):
                 return value
             if not _is_safe_regex(pattern):
                 continue
             try:
-                if re.fullmatch(pattern, clean):
-                    return value
-                if not pattern.startswith(("^", ".*")) and re.fullmatch(
-                    rf".*\.{pattern}", clean
-                ):
+                regex = (
+                    pattern
+                    if pattern.startswith(("^", ".*"))
+                    else rf"(?:.*\.)?(?:{pattern})"
+                )
+                if re.fullmatch(regex, clean):
                     return value
             except re.error:
                 continue
+        if clean in table:
+            return table[clean]
+        if module in table:
+            return table[module]
         return None
 
     def expected_rank(self, module: str) -> int | None:

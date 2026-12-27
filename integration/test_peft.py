@@ -93,3 +93,157 @@ class Export(unittest.TestCase):
                     )
                     self.assertTrue(any(i.code == "scale_mismatch" for i in bad_scale))
                     self.assertTrue(any(i.code == "values" for i in bad_scale))
+
+    def test_overlapping_pattern_precedence_and_saved_modules_and_bias(self) -> None:
+        # Matches PEFT 0.15.2 get_pattern_key() first-match insertion order.
+        for alpha_pattern, expected_scale in [
+            ({"proj": 4, "zblock.proj": 8}, 2.0),
+            ({"zblock.proj": 8, "proj": 4}, 4.0),
+        ]:
+            for use_rslora in (False, True):
+                with (
+                    self.subTest(alpha_pattern=alpha_pattern, use_rslora=use_rslora),
+                    tempfile.TemporaryDirectory() as directory,
+                    torch.random.fork_rng(devices=[]),
+                ):
+                    root = Path(directory)
+                    base = root / "base.safetensors"
+                    merged = root / "merged.safetensors"
+                    doubled = root / "doubled.safetensors"
+                    adapter_dir = root / "adapter"
+                    adapter = adapter_dir / "adapter_model.safetensors"
+                    torch.manual_seed(0)
+
+                    class Block(torch.nn.Module):
+                        def __init__(self) -> None:
+                            super().__init__()
+                            self.proj = torch.nn.Linear(4, 4, bias=False)
+
+                    class Host(torch.nn.Module):
+                        def __init__(self) -> None:
+                            super().__init__()
+                            self.zblock = Block()
+
+                    model = Host()
+                    orig_state = {
+                        k: v.detach().clone() for k, v in model.state_dict().items()
+                    }
+                    save_file(orig_state, base)
+                    cfg = LoraConfig(
+                        r=2,
+                        lora_alpha=2,
+                        use_rslora=use_rslora,
+                        target_modules=["proj"],
+                        alpha_pattern=alpha_pattern,
+                    )
+                    wrapped = get_peft_model(model, cfg)
+                    with torch.no_grad():
+                        wrapped.base_model.model.zblock.proj.lora_B[
+                            "default"
+                        ].weight.fill_(0.5)
+                    wrapped.save_pretrained(adapter_dir, safe_serialization=True)
+
+                    # Reload into an independent copy just like real users do.
+                    from peft import PeftModel
+
+                    fresh = Host()
+                    fresh.load_state_dict(orig_state)
+                    reloaded = PeftModel.from_pretrained(fresh, adapter_dir)
+                    merged_state = reloaded.merge_and_unload().state_dict()
+                    save_file(merged_state, merged)
+
+                    # Valid merge must pass cleanly (no false rejection).
+                    ok = verify_merge(base, adapter, merged)
+                    self.assertEqual([i for i in ok if i.severity == "error"], [])
+
+                    # Intentionally doubled LoRA update must ALWAYS be rejected!
+                    bad_state = {
+                        k: (
+                            orig_state[k] + 2.0 * (v - orig_state[k])
+                            if k == "zblock.proj.weight"
+                            else v
+                        )
+                        for k, v in merged_state.items()
+                    }
+                    save_file(bad_state, doubled)
+                    bad = verify_merge(base, adapter, doubled)
+                    self.assertTrue(
+                        any(i.severity == "error" and i.code == "values" for i in bad),
+                        f"Expected error for doubled merge with {alpha_pattern} (use_rslora={use_rslora}, exp={expected_scale})",
+                    )
+
+        # Overlapping rank_pattern ordering
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            torch.random.fork_rng(devices=[]),
+        ):
+            root = Path(directory)
+            base = root / "base.safetensors"
+            adapter_dir = root / "adapter"
+            adapter = adapter_dir / "adapter_model.safetensors"
+            model = torch.nn.Module()
+            model.zblock = torch.nn.Module()
+            model.zblock.proj = torch.nn.Linear(4, 4, bias=False)
+            save_file(model.state_dict(), base)
+            cfg = LoraConfig(
+                r=2,
+                lora_alpha=4,
+                target_modules=["proj"],
+                rank_pattern={"proj": 4, "zblock.proj": 8},
+            )
+            wrapped = get_peft_model(model, cfg)
+            wrapped.save_pretrained(adapter_dir, safe_serialization=True)
+            parsed = discover_adapter_config(adapter)
+            self.assertIsNotNone(parsed)
+            assert parsed is not None
+            self.assertEqual(parsed.expected_rank("base_model.model.zblock.proj"), 4)
+            self.assertEqual(
+                [
+                    i
+                    for i in check_lora(inspect(base), inspect(adapter), config=parsed)
+                    if i.severity == "error"
+                ],
+                [],
+            )
+
+        # Real PEFT modules_to_save and bias="all" emit explicit compatibility warnings.
+        for label, kw, expected_code in [
+            (
+                "modules_to_save",
+                {
+                    "r": 2,
+                    "lora_alpha": 4,
+                    "target_modules": ["proj"],
+                    "modules_to_save": ["head"],
+                },
+                "modules_to_save",
+            ),
+            (
+                "bias_all",
+                {"r": 2, "lora_alpha": 4, "target_modules": ["proj"], "bias": "all"},
+                "bias_unsupported",
+            ),
+        ]:
+            with (
+                self.subTest(peft_feature=label),
+                tempfile.TemporaryDirectory() as directory,
+            ):
+                root = Path(directory)
+                base = root / "base.safetensors"
+                adapter_dir = root / "adapter"
+                adapter = adapter_dir / "adapter_model.safetensors"
+                m = torch.nn.Module()
+                m.proj = torch.nn.Linear(4, 4, bias=True)
+                m.head = torch.nn.Linear(4, 2, bias=True)
+                save_file(m.state_dict(), base)
+                w = get_peft_model(m, LoraConfig(**kw))
+                w.save_pretrained(adapter_dir, safe_serialization=True)
+                parsed = discover_adapter_config(adapter)
+                findings = check_lora(inspect(base), inspect(adapter), config=parsed)
+                self.assertTrue(
+                    any(
+                        i.code == expected_code and i.severity == "warning"
+                        for i in findings
+                    ),
+                    f"Expected {expected_code} warning for {label}, got {findings}",
+                )

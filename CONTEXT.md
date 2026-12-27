@@ -236,3 +236,11 @@ Append the dated record before each handoff. Include failed experiments and corr
 - Added `underapplied_update_fraction` in `runtime._compute_diff_metrics()`, `_format_metrics()`, and `under_mask` in `runtime._compare()` to catch 1–20% localized half-applied updates across FP16/BF16/FP32/FP64.
 - Added `respect_explicit_tol` parameter to `runtime._compare()` so `_verify_values()` only bypasses automatic anomaly checks when **both** `rtol` and `atol` are explicitly supplied (and at least one is non-zero). Supplying only `--atol 0` or only `--rtol 0` no longer silently disables anomaly detection.
 - Renamed `test_verify_load_float8_buffer_and_12_shard_lru_eviction` to `test_verify_load_float8_buffer_and_trillion_params` and added permanent `test_12_shard_lru_eviction_and_cross_layout_merge` in `tests/test_runtime.py` covering 12-shard→12-shard, 12-shard→single-file, and corrupted final shard 11 after LRU eviction.
+
+## 2026-12-27 / 27 / 0.1.0a5 release candidate (PEFT pattern precedence, verify_load edge cases, complex metrics, security parity)
+
+- Verified PEFT 0.15.2 `peft.tuners.lora.model.get_pattern_key()` verbatim: first match in insertion order using `re.match(rf"(.*\.)?({key})$", key_to_match)`. Fixed `AdapterConfig._lookup_pattern()` to match that exact precedence instead of giving exact keys priority.
+- Handled non-tensor extra state (`unsupported_state`), sparse/non-strided layouts (`unsupported_layout`), and quantized tensors (`unsupported_quantized`) cleanly in `runtime._compare()`.
+- Preserved complex imaginary components in `runtime._compute_diff_metrics()` using `complex128` magnitude math (zero `ComplexWarning`, accurate diff metrics).
+- Classified real PEFT `modules_to_save` saved modules (via `config.modules_to_save`) and `bias != "none"` trained biases as explicit `modules_to_save` / `bias_unsupported` warnings in `checks._plan()`.
+- Bumped version to `0.1.0a5` (including all `21e7fdc` security hardening fixes not in published `0.1.0a4`), updated `bug_report.md`, `README.md`, `CHANGELOG.md`, and added unit + real PEFT regression tests.

@@ -645,6 +645,72 @@ class Numerical(unittest.TestCase):
                     self.assertEqual(skipped[0].code, "values")
                     self.assertEqual(skipped[0].severity, "error")
 
+    def test_verify_load_extra_state_sparse_quantized_and_complex(self):
+        import warnings
+
+        # 1. Non-tensor extra state (dict) must not crash with AttributeError.
+        class WithExtraState(torch.nn.Module):
+            def __init__(self, data):
+                super().__init__()
+                self.w = torch.nn.Parameter(torch.ones(2, 2))
+                self._extra = data
+
+            def get_extra_state(self):
+                return self._extra
+
+            def set_extra_state(self, state):
+                self._extra = state
+
+        em = WithExtraState({"step": 1})
+        snap_ok = {"w": em.w.detach().clone(), "_extra_state": {"step": 1}}
+        issues_extra = verify_load(em, snap_ok)
+        self.assertEqual(
+            [(i.code, i.severity) for i in issues_extra],
+            [("unsupported_state", "warning")],
+        )
+        snap_mismatch = {"w": em.w.detach().clone(), "_extra_state": [1]}
+        self.assertEqual(verify_load(em, snap_mismatch)[0].code, "layout")
+
+        # 2. Sparse COO buffer must not crash with NotImplementedError.
+        sm = torch.nn.Module()
+        sp = torch.sparse_coo_tensor(
+            torch.tensor([[0, 1], [1, 0]]), torch.tensor([1.0, 2.0]), (2, 2)
+        ).coalesce()
+        sm.register_buffer("sp", sp)
+        issues_sp = verify_load(sm, {"sp": sp.clone()})
+        self.assertEqual(
+            [(i.code, i.severity) for i in issues_sp],
+            [("unsupported_layout", "warning")],
+        )
+
+        # 3. Quantized qint8 buffer must not crash on torch.isfinite.
+        qm = torch.nn.Module()
+        qt = torch.quantize_per_tensor(torch.ones(2, 2), 0.1, 0, torch.qint8)
+        qm.register_buffer("q", qt)
+        issues_q = verify_load(qm, {"q": qt.clone()})
+        self.assertEqual(
+            [(i.code, i.severity) for i in issues_q],
+            [("unsupported_quantized", "warning")],
+        )
+
+        # 4. Complex tensor diagnostics must preserve imaginary component with zero ComplexWarning.
+        cm = torch.nn.Module()
+        cm.register_buffer("c", torch.tensor([1.0 + 2.0j], dtype=torch.complex64))
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            issues_c = verify_load(
+                cm, {"c": torch.tensor([1.0 + 1.0j], dtype=torch.complex64)}
+            )
+        self.assertEqual(len(issues_c), 1)
+        self.assertEqual(issues_c[0].code, "values")
+        self.assertAlmostEqual(issues_c[0].metrics["max_abs_diff"], 1.0, places=4)
+        self.assertAlmostEqual(issues_c[0].metrics["max_rel_diff"], 0.7071, places=3)
+        self.assertEqual(issues_c[0].metrics["mismatched_pct"], 100.0)
+        self.assertFalse(
+            any("complex" in str(w.message).lower() for w in caught),
+            f"Unexpected complex warning: {[str(w.message) for w in caught]}",
+        )
+
     def test_rectangular_merge(self):
         for dtype in [torch.float16, torch.bfloat16, torch.float32, torch.float64]:
             with self.subTest(dtype=dtype):
