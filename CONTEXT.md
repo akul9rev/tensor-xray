@@ -279,3 +279,11 @@ Append the dated record before each handoff. Include failed experiments and corr
 - Guarded `verify_load()` tied-weight diagnostics against lazy parameters, meta-device tensors, nested tensors, non-strided/sparse layouts, and zero-element tensors (fixing `RuntimeError` crashes and spurious `"share storage"` notes).
 - Added permanent regression tests in `tests/test_config_and_lora.py` and `tests/test_validation.py` covering custom containers, empty layer selection, bidirectional contradictions, JSON/text CLI exit codes, and ordinary/lazy/sparse/empty/meta/aliased tied parameters.
 - Bumped version to `0.1.0a6` (leaving published `0.1.0a5` untouched).
+
+## 2026-12-28 / 33 / 0.1.0a7 release candidate (unexpected module types, nested numbered containers, regex validation, GIF refresh)
+
+- Checked saved LoRA pairs against full `target_modules` specs in `checks._plan_merge()` so undeclared or regex-contradicting module types emit `unexpected_target_layer` warnings (exit `1` under `--strict`).
+- Switched `AdapterConfig._layer_selected_status()` to greedy `re.match(r"(?:.*\.)?[^.]+\.(\d+)\.", key)` matching PEFT `0.15.2` for nested numbered containers (`encoder.layers.0.units.1.proj`) and verified against real PEFT `merge_and_unload()`.
+- Added `_validate_module_regex()` in `config._parse_config_dict()` so malformed or unsafe `target_modules`/`exclude_modules` regexes fail loudly (exit `2` JSON error).
+- Fixed `header._redact_url()` on non-numeric ports, rejected control chars in `hf:` specs before `.strip()`, deleted the local-only obsolete `refs/original/refs/heads/main` backup ref (never pushed to GitHub), refreshed `assets/demo.gif` to `v0.1.0a7`, and added permanent unit + real PEFT regression tests.
+- Bumped version to `0.1.0a7` (leaving published `0.1.0a6` untouched).

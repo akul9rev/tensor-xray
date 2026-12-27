@@ -126,6 +126,20 @@ def _is_safe_regex(pattern: str) -> bool:
     return True
 
 
+def _validate_module_regex(field_name: str, spec: tuple[str, ...] | str | None) -> None:
+    if isinstance(spec, str) and spec and spec != "all-linear":
+        if not _is_safe_regex(spec):
+            raise ValueError(
+                f"adapter_config.json field {field_name!r} contains an unsafe regex pattern"
+            )
+        try:
+            re.compile(spec)
+        except re.error as exc:
+            raise ValueError(
+                f"adapter_config.json field {field_name!r} contains an invalid regex: {exc}"
+            ) from exc
+
+
 def _validate_pattern_key(field_name: str, pattern: str) -> None:
     if len(pattern) > _MAX_PATTERN_LEN:
         raise ValueError(
@@ -276,8 +290,9 @@ class AdapterConfig:
             or (isinstance(self.layers_pattern, str) and self.layers_pattern)
         )
         if not has_explicit_pattern:
-            # Match PEFT's fallback: any single container segment before .<index>. (incl. top-level stages.0.proj).
-            m = re.search(r"(?:^|\.)[^.]+\.(\d+)\.", key)
+            # Match PEFT's greedy regex fallback (`r".*\.[^.]*\.(\d+)\."`), also supporting
+            # top-level containers such as `stages.0.proj`.
+            m = re.match(r"(?:.*\.)?[^.]+\.(\d+)\.", key)
             if m is None:
                 return None
             return int(m[1]) in selected
@@ -291,7 +306,7 @@ class AdapterConfig:
         for pat in patterns:
             if not pat:
                 continue
-            m = re.search(rf"(?:^|\.){re.escape(pat)}\.(\d+)\.", key)
+            m = re.match(rf"(?:.*\.)?{re.escape(pat)}\.(\d+)\.", key)
             if m is not None:
                 return int(m[1]) in selected
         return None
@@ -406,6 +421,8 @@ def _parse_config_dict(data: Any) -> AdapterConfig:
     exclude_modules = _opt_str_or_list(data, "exclude_modules")
     layers_to_transform = _opt_int_or_list(data, "layers_to_transform")
     layers_pattern = _opt_str_or_list(data, "layers_pattern")
+    _validate_module_regex("target_modules", targets)
+    _validate_module_regex("exclude_modules", exclude_modules)
     raw_save = data.get("modules_to_save")
     if raw_save is None:
         modules_to_save: tuple[str, ...] = ()

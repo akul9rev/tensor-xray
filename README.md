@@ -5,7 +5,7 @@
 [![CPU tests](https://github.com/akul9rev/tensor-xray/actions/workflows/tests.yml/badge.svg)](https://github.com/akul9rev/tensor-xray/actions/workflows/tests.yml)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://github.com/akul9rev/tensor-xray/blob/main/pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](https://github.com/akul9rev/tensor-xray/blob/main/LICENSE)
-[![Status: Alpha](https://img.shields.io/badge/status-0.1.0a6-orange.svg)](https://github.com/akul9rev/tensor-xray/blob/main/CHANGELOG.md)
+[![Status: Alpha](https://img.shields.io/badge/status-0.1.0a7-orange.svg)](https://github.com/akul9rev/tensor-xray/blob/main/CHANGELOG.md)
 
 Tensor X-Ray connects **zero-dependency Safetensors header inspection** with **config-aware LoRA preflight**, **dtype-aware sharded merge verification**, and **live PyTorch reload/optimizer auditing** — all behind one scriptable CLI (`txray`) and typed Python API.
 
@@ -208,11 +208,11 @@ Remote snapshot recorded in `CONTEXT.md` (25 Dec 2026): `google-bert/bert-base-u
 - Supports Safetensors and `.safetensors.index.json` only (no GGUF, ONNX, pickle, or PyTorch DCP).
 - Does **not** execute model code or deserialize pickles during inspection.
 - Structural `lora` / `diff` passes **cannot** prove training quality, identical base weights across same-shaped checkpoints (e.g., Base vs. Instruct), or non-zero trained updates.
-- Merge checks verify linear PEFT `lora_A`/`lora_B` weights in dense floating-point (`F16`/`BF16`/`F32`/`F64`) and directly verify mapped `modules_to_save` and trained `bias="all"` tensors against their saved adapter values. `verify_load()` checks dense strided tensors (including FP8 and complex magnitude diagnostics) and reports structured warnings (`unsupported_state`, `unsupported_layout`, `unsupported_quantized`) for non-tensor extra state, sparse tensors, nested tensors, and quantized buffers instead of crashing. DoRA magnitude vectors, Diffusers `lora_down`/`lora_up`, and quantized merge math are surfaced explicitly rather than guessed.
+- Merge checks verify linear PEFT `lora_A`/`lora_B` weights in dense floating-point (`F16`/`BF16`/`F32`/`F64`) and directly verify mapped `modules_to_save` (flat or nested sequential) and trained `bias="all"` tensors against their saved adapter values. Tested against **PEFT 0.15.2** (including `use_rslora`, `rank_pattern`, `alpha_pattern`, `fan_in_fan_out`, `target_modules`, `exclude_modules`, `layers_to_transform`, and `layers_pattern`). `verify_load()` checks dense strided tensors (including FP8 and complex magnitude diagnostics) and reports structured warnings (`uninitialized`, `unsupported_state`, `unsupported_layout`, `unsupported_quantized`) for lazy, non-tensor extra state, sparse, nested, and quantized buffers instead of crashing. DoRA magnitude vectors, Diffusers `lora_down`/`lora_up`, and quantized merge math are surfaced explicitly rather than guessed.
 - Pattern lookup (`alpha_pattern`, `rank_pattern`) follows PEFT 0.15.2 `get_pattern_key()` first-match insertion order (not exact-match priority). Overlapping keys with conflicting values emit an `ambiguous_pattern` warning (and fail under `--strict` unless disambiguated with `--scale`), because PEFT `save_pretrained()` can reorder dictionary keys during serialization.
 - Memory estimates are rough parameter-count lower bounds (exclude KV cache, activations, and runtime allocator overhead). Metadata header inspection uses minimal memory, while numerical `verify_merge()` allocates temporary `float32`/`float64` diagnostic buffers proportional to each checked layer.
 - Default merge tolerances are approximate and dtype-aware (catching common missing, reversed, doubled, scaled, and localized errors while permitting minor low-precision rounding; differences around `1 * eps` can be indistinguishable from native rounding). Pass `--rtol 0 --atol 0` for exact elementwise verification (note that exact mode may reject legitimate alternative accumulation orders).
-- Pre-release alpha (`0.1.0a6`). Only inspect trusted URLs.
+- Pre-release alpha (`0.1.0a7`). Only inspect trusted URLs.
 
 ---
 

@@ -20,7 +20,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urljoin, urlsplit
 from urllib.request import Request, urlopen
 
-VERSION = "0.1.0a6"
+VERSION = "0.1.0a7"
 USER_AGENT = f"tensor-xray/{VERSION}"
 LIMIT = 16 * 1024 * 1024
 RETRY_STATUSES = {429, 502, 503, 504}
@@ -285,12 +285,13 @@ def _redact_url(url: str) -> str:
     """Strip userinfo, query string, and fragment from URLs before logging or error messages."""
     try:
         parts = urlsplit(url)
+        port_num = parts.port
     except ValueError:
         return "<invalid-url>"
     if not parts.scheme or not parts.hostname:
         return parts.path or "<url>"
     host = parts.hostname
-    port = f":{parts.port}" if parts.port is not None else ""
+    port = f":{port_num}" if port_num is not None else ""
     return f"{parts.scheme}://{host}{port}{parts.path}"
 
 
@@ -483,6 +484,8 @@ def _url_exists(url: str) -> bool:
 
 
 def _resolve_hf_url(spec: str) -> str:
+    if _has_control_chars(spec):
+        raise ValueError(f"Invalid Hugging Face shorthand {spec!r}")
     raw = spec.removeprefix("hf:").strip()
     match = _HF_REF_RE.fullmatch(raw)
     if not match:

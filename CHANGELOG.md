@@ -2,7 +2,15 @@
 
 All notable changes to Tensor X-Ray are documented in this file.
 
-## 0.1.0a6 (release candidate)
+## 0.1.0a7 (release candidate)
+
+### Fixed
+- **P1 — Unexpected target-module coverage:** `checks._plan_merge()` now validates every saved LoRA pair against the complete declared `target_modules` specification (both list and regex forms), emitting `unexpected_target_layer` warnings for undeclared or contradictory module types (exit `1` under `--strict`).
+- **P2 — Nested numbered architectures:** Updated `AdapterConfig._layer_selected_status()` to use greedy `re.match(r"(?:.*\.)?[^.]+\.(\d+)\.", key)` matching PEFT `check_target_module_exists()` for nested containers such as `encoder.layers.0.units.1.proj` (while preserving top-level `stages.0.proj` and empty `layers_to_transform=[]` behavior).
+- **P2 — Invalid target/exclusion regex validation:** Validated `target_modules` and `exclude_modules` regex syntax and ReDoS safety during `load_adapter_config()`, raising `ValueError` (CLI exit `2` with JSON error) instead of silently disabling coverage checks.
+- **Minor hardening:** Handled non-numeric ports cleanly in `header._redact_url()`, rejected control characters in `resolve_source("hf:...")` before stripping whitespace, refreshed `assets/demo.gif` to `v0.1.0a7`, and documented supported PEFT `0.15.2` coverage in `README.md`.
+
+## 0.1.0a6 (2026-12-28)
 
 ### Fixed
 - **P1 — PEFT layer-selection compatibility:** Updated `AdapterConfig._layer_selected_status()` to match PEFT `check_target_module_exists()` semantics: treats empty `layers_to_transform=[]` as unrestricted, matches custom container names (e.g., `stages.0.proj`) when `layers_pattern` is omitted, and reports `inconclusive_coverage` warnings when layer indices cannot be determined.

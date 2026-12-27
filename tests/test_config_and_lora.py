@@ -788,6 +788,137 @@ class ConfigAndDiagnostics(unittest.TestCase):
                     main(["--json", "lora", str(bp), str(ap), "--strict"]), 1
                 )
 
+    def test_unexpected_module_types_nested_containers_and_invalid_regexes(self):
+        # 1. Extra undeclared module type (list target_modules=['q_proj'], adapter has v_proj).
+        base = Header(
+            {
+                "layers.0.q_proj.weight": Tensor((4, 4), "F32"),
+                "layers.0.v_proj.weight": Tensor((4, 4), "F32"),
+            },
+            100,
+            50,
+        )
+        ad_qv = Header(
+            {
+                "base_model.model.layers.0.q_proj.lora_A.weight": Tensor((2, 4), "F32"),
+                "base_model.model.layers.0.q_proj.lora_B.weight": Tensor((4, 2), "F32"),
+                "base_model.model.layers.0.v_proj.lora_A.weight": Tensor((2, 4), "F32"),
+                "base_model.model.layers.0.v_proj.lora_B.weight": Tensor((4, 2), "F32"),
+            },
+            100,
+            50,
+        )
+        f_list = check_lora(
+            base,
+            ad_qv,
+            config=AdapterConfig(r=2, lora_alpha=4, target_modules=("q_proj",)),
+        )
+        self.assertEqual(
+            [(f.code, f.tensor, f.severity) for f in f_list],
+            [("unexpected_target_layer", "layers.0.v_proj.weight", "warning")],
+        )
+        # Contradictory regex target_modules=r".*q_proj"
+        f_rx = check_lora(
+            base,
+            ad_qv,
+            config=AdapterConfig(r=2, lora_alpha=4, target_modules=r".*q_proj"),
+        )
+        self.assertEqual(
+            [(f.code, f.tensor, f.severity) for f in f_rx],
+            [("unexpected_target_layer", "layers.0.v_proj.weight", "warning")],
+        )
+
+        # 2. Nested numbered architectures match PEFT greedy last-container semantics.
+        nested_base = Header(
+            {
+                "encoder.layers.0.units.0.proj.weight": Tensor((4, 4), "F32"),
+                "encoder.layers.0.units.1.proj.weight": Tensor((4, 4), "F32"),
+            },
+            100,
+            50,
+        )
+        nested_ad_u1 = Header(
+            {
+                "base_model.model.encoder.layers.0.units.1.proj.lora_A.weight": Tensor(
+                    (2, 4), "F32"
+                ),
+                "base_model.model.encoder.layers.0.units.1.proj.lora_B.weight": Tensor(
+                    (4, 2), "F32"
+                ),
+            },
+            100,
+            50,
+        )
+        # PEFT selects index 1 (`units.1`), NOT 0 (`layers.0`)!
+        cfg_idx1 = AdapterConfig(
+            r=2, lora_alpha=4, target_modules=("proj",), layers_to_transform=(1,)
+        )
+        self.assertEqual(check_lora(nested_base, nested_ad_u1, config=cfg_idx1), [])
+        cfg_idx0 = AdapterConfig(
+            r=2, lora_alpha=4, target_modules=("proj",), layers_to_transform=(0,)
+        )
+        f_nested_mismatch = check_lora(nested_base, nested_ad_u1, config=cfg_idx0)
+        codes_nested = {(f.code, f.tensor) for f in f_nested_mismatch}
+        self.assertIn(
+            ("missing_target_layer", "encoder.layers.0.units.0.proj.weight"),
+            codes_nested,
+        )
+        self.assertIn(
+            ("unexpected_target_layer", "encoder.layers.0.units.1.proj.weight"),
+            codes_nested,
+        )
+
+        # 3. Malformed / unsafe target_modules & exclude_modules regexes fail loudly with exit 2.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_p = root / "adapter_config.json"
+            for field, bad_rx in [
+                ("target_modules", "[unclosed"),
+                ("exclude_modules", "[unclosed"),
+                ("target_modules", "(a|a?)+$"),
+                ("exclude_modules", ".*.*.*.*b"),
+            ]:
+                with self.subTest(field=field, bad_rx=bad_rx):
+                    cfg_p.write_text(
+                        json.dumps({"r": 2, "lora_alpha": 4, field: bad_rx}),
+                        encoding="utf8",
+                    )
+                    with self.assertRaises(ValueError):
+                        load_adapter_config(cfg_p)
+            # CLI returns JSON error with exit code 2 on malformed regex config.
+            bp = root / "base.safetensors"
+            ap = root / "adapter.safetensors"
+            bp.write_bytes(_pack_tensors({"layers.0.q_proj.weight": ("F32", [4, 4])}))
+            ap.write_bytes(
+                _pack_tensors(
+                    {
+                        "base_model.model.layers.0.q_proj.lora_A.weight": (
+                            "F32",
+                            [2, 4],
+                        ),
+                        "base_model.model.layers.0.q_proj.lora_B.weight": (
+                            "F32",
+                            [4, 2],
+                        ),
+                    }
+                )
+            )
+            cfg_p.write_text(
+                json.dumps(
+                    {
+                        "peft_type": "LORA",
+                        "r": 2,
+                        "lora_alpha": 4,
+                        "target_modules": "[bad",
+                    }
+                ),
+                encoding="utf8",
+            )
+            with redirect_stdout(io.StringIO()) as out:
+                rc = main(["--json", "lora", str(bp), str(ap)])
+            self.assertEqual(rc, 2)
+            self.assertEqual(json.loads(out.getvalue())["status"], "error")
+
     def test_auth_headers_require_https_and_block_downgrade(self):
         import os
         from unittest.mock import Mock

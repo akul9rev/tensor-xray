@@ -425,7 +425,7 @@ def _plan_merge(
                     )
                 )
 
-        # Report saved LoRA pairs that contradict exclude_modules or layers_to_transform.
+        # Report saved LoRA pairs that contradict target_modules, exclude_modules, or layers_to_transform.
         for key in sorted(plan):
             module_name = key.removesuffix(".weight")
             if config.is_excluded_module(module_name):
@@ -434,6 +434,15 @@ def _plan_merge(
                         "unexpected_target_layer",
                         key,
                         "Adapter contains LoRA pair for a layer excluded by adapter_config.json exclude_modules",
+                        severity="warning",
+                    )
+                )
+            elif not config._matches_module_spec(config.target_modules, module_name):
+                issues.append(
+                    Finding(
+                        "unexpected_target_layer",
+                        key,
+                        "Adapter contains LoRA pair that does not match adapter_config.json target_modules",
                         severity="warning",
                     )
                 )

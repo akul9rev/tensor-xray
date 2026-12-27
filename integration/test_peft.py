@@ -473,3 +473,56 @@ class Export(unittest.TestCase):
                         ),
                         f"Expected alias mismatch error, got {alias_issues}",
                     )
+
+    def test_nested_numbered_container_matches_peft(self) -> None:
+        from peft import PeftModel
+
+        class Unit(torch.nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.proj = torch.nn.Linear(4, 4, bias=False)
+
+        class Layer(torch.nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.units = torch.nn.ModuleList([Unit(), Unit()])
+
+        class EncoderModel(torch.nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.encoder = torch.nn.Module()
+                self.encoder.layers = torch.nn.ModuleList([Layer()])
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            base = root / "base.safetensors"
+            merged = root / "merged.safetensors"
+            adapter_dir = root / "adapter"
+            adapter = adapter_dir / "adapter_model.safetensors"
+            torch.manual_seed(0)
+            m = EncoderModel()
+            orig_sd = {k: v.detach().clone() for k, v in m.state_dict().items()}
+            save_file(orig_sd, base)
+            w = get_peft_model(
+                m,
+                LoraConfig(
+                    r=2,
+                    lora_alpha=4,
+                    target_modules=["proj"],
+                    layers_to_transform=[1],
+                ),
+            )
+            with torch.no_grad():
+                for n, p in w.named_parameters():
+                    if "lora_B" in n:
+                        p.fill_(0.5)
+            w.save_pretrained(adapter_dir, safe_serialization=True)
+            m2 = EncoderModel()
+            m2.load_state_dict(orig_sd)
+            merged_sd = (
+                PeftModel.from_pretrained(m2, adapter_dir)
+                .merge_and_unload()
+                .state_dict()
+            )
+            save_file(merged_sd, merged)
+            self.assertEqual(verify_merge(base, adapter, merged), [])

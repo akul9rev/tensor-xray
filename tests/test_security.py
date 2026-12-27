@@ -170,6 +170,13 @@ class Security(unittest.TestCase):
             ),
             "https://example.org:8443/path",
         )
+        self.assertEqual(
+            _redact_url("https://huggingface.co:abc/a?token=SECRET"), "<invalid-url>"
+        )
+        with self.assertRaisesRegex(ValueError, "Invalid Hugging Face shorthand"):
+            from tensor_xray.header import resolve_source
+
+            resolve_source("hf:org/repo\n")
         # load_adapter_config error must never leak query-string signatures.
         resp_gz = Mock()
         resp_gz.status = 200
